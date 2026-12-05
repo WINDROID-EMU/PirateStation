@@ -315,11 +315,11 @@ class MainActivity : Activity() {
                     UpdateChecker.checkForUpdates(this, manual = true)
                 })
                 items.add(XmbItem("Sobre", "PirateStation • Créditos e links",
-                    "INFO", Color.WHITE, iconAsset = Xmb.ICON_GAMES) {
+                    "INFO", Color.WHITE, iconAsset = Xmb.ICON_ABOUT) {
                     XmbDialog.show(
                         activity = this,
                         title = "Sobre o PirateStation",
-                        iconAsset = Xmb.ICON_GAMES,
+                        iconAsset = Xmb.ICON_ABOUT,
                         message =
                             "Emulador de PlayStation 1 baseado no DuckStation.\n\n" +
                             "Créditos:\n" +

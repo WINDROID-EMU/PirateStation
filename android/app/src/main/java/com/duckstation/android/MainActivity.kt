@@ -122,6 +122,7 @@ class MainActivity : Activity() {
         refreshStatusLine()
         checkStoragePermission()
         scanGames(invalidateCache = false)
+        UpdateChecker.checkForUpdates(this, manual = false)
     }
 
     override fun onResume() {
@@ -310,6 +311,10 @@ class MainActivity : Activity() {
                     "MEM", Color.WHITE, iconAsset = Xmb.ICON_FOLDER) { openSettings(8) })
                 items.add(XmbItem("Controles", "Editor de botões virtuais e gamepad",
                     "PAD", Xmb.PS1_CIRCLE, iconAsset = Xmb.ICON_CONTROLLERS) { openSettings(9) })
+                items.add(XmbItem("Verificar Atualizações", "Versão atual: ${UpdateChecker.currentVersionLabel()}",
+                    "UPD", Xmb.ACCENT, iconAsset = Xmb.ICON_UPDATES) {
+                    UpdateChecker.checkForUpdates(this, manual = true)
+                })
                 items.add(XmbItem("Sobre", "PirateStation • Créditos e links",
                     "INFO", Color.WHITE, iconAsset = Xmb.ICON_GAMES) {
                     val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)

@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+
 android {
     namespace = "com.duckstation.android"
     compileSdk = 34
@@ -12,8 +14,11 @@ android {
         applicationId = "com.duckstation.android"
         minSdk = 30
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = if (ciBuildNumber > 0) ciBuildNumber else 1
+        versionName = if (ciBuildNumber > 0) "1.0.$ciBuildNumber" else "1.0-local"
+
+        buildConfigField("int", "BUILD_NUMBER", "$ciBuildNumber")
+        buildConfigField("String", "GITHUB_REPO", "\"WINDROID-EMU/PirateStation\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -30,6 +35,10 @@ android {
                 )
             }
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {

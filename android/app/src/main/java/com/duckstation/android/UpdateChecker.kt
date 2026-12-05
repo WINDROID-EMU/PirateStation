@@ -1,0 +1,394 @@
+package com.duckstation.android
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.view.Gravity
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Checks GitHub Releases for a newer PirateStation APK and downloads/installs it in-place
+ * so existing saves, BIOS, covers and settings are preserved.
+ */
+object UpdateChecker {
+
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_MS = 20_000
+
+    private data class ReleaseInfo(
+        val buildNumber: Int,
+        val tagName: String,
+        val releaseName: String,
+        val releaseNotes: String,
+        val htmlUrl: String,
+        val apkName: String,
+        val apkUrl: String,
+        val apkSizeBytes: Long
+    )
+
+    fun currentVersionLabel(): String {
+        return if (BuildConfig.BUILD_NUMBER > 0) {
+            "${BuildConfig.VERSION_NAME} (Build #${BuildConfig.BUILD_NUMBER})"
+        } else {
+            "${BuildConfig.VERSION_NAME} (build local)"
+        }
+    }
+
+    fun checkForUpdates(activity: Activity, manual: Boolean) {
+        if (manual)
+            Toast.makeText(activity, "Verificando atualizações no GitHub...", Toast.LENGTH_SHORT).show()
+
+        Thread {
+            try {
+                val release = fetchLatestRelease()
+                val localBuild = BuildConfig.BUILD_NUMBER
+                val hasUpdate = release != null && release.buildNumber > localBuild
+
+                activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed)
+                        return@runOnUiThread
+
+                    if (release == null) {
+                        if (manual)
+                            showMessage(activity, "Atualizações", "Nenhuma release com APK encontrada no GitHub.")
+                        return@runOnUiThread
+                    }
+
+                    if (hasUpdate) {
+                        showUpdateAvailableDialog(activity, release)
+                    } else if (manual) {
+                        showMessage(
+                            activity,
+                            "Sem atualizações",
+                            "Você já está na versão mais recente.\n\n" +
+                                "Versão atual: ${currentVersionLabel()}\n" +
+                                "Última no GitHub: ${release.tagName}"
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                if (manual) {
+                    activity.runOnUiThread {
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            showMessage(
+                                activity,
+                                "Erro ao verificar atualizações",
+                                "Não foi possível consultar o GitHub.\n\nDetalhe: ${e.message ?: e.javaClass.simpleName}"
+                            )
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun fetchLatestRelease(): ReleaseInfo? {
+        val apiUrl = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
+        val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "PirateStation-Android/${BuildConfig.VERSION_NAME}")
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299)
+                throw IllegalStateException("HTTP $code")
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            parseRelease(JSONObject(body))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseRelease(json: JSONObject): ReleaseInfo? {
+        val tagName = json.optString("tag_name", "")
+        val buildNumber = Regex("(\\d+)").find(tagName)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val releaseName = json.optString("name", tagName).ifBlank { tagName }
+        val releaseNotes = json.optString("body", "").trim()
+        val htmlUrl = json.optString("html_url", "https://github.com/${BuildConfig.GITHUB_REPO}/releases")
+        val assets = json.optJSONArray("assets") ?: return null
+
+        var bestName = ""
+        var bestUrl = ""
+        var bestSize = 0L
+
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val url = asset.optString("browser_download_url", "")
+            if (!name.endsWith(".apk", ignoreCase = true) || url.isBlank())
+                continue
+            val isUnsigned = name.contains("unsigned", ignoreCase = true)
+            if (!isUnsigned) {
+                bestName = name
+                bestUrl = url
+                bestSize = asset.optLong("size", 0L)
+                break
+            } else if (bestUrl.isEmpty()) {
+                bestName = name
+                bestUrl = url
+                bestSize = asset.optLong("size", 0L)
+            }
+        }
+
+        if (bestUrl.isEmpty())
+            return null
+
+        return ReleaseInfo(
+            buildNumber = buildNumber,
+            tagName = tagName,
+            releaseName = releaseName,
+            releaseNotes = releaseNotes,
+            htmlUrl = htmlUrl,
+            apkName = bestName,
+            apkUrl = bestUrl,
+            apkSizeBytes = bestSize
+        )
+    }
+
+    private fun showUpdateAvailableDialog(activity: Activity, release: ReleaseInfo) {
+        val sizeMb = if (release.apkSizeBytes > 0) {
+            String.format(Locale.US, " (%.1f MB)", release.apkSizeBytes / (1024.0 * 1024.0))
+        } else {
+            ""
+        }
+        val notes = if (release.releaseNotes.isNotEmpty()) {
+            val clipped = if (release.releaseNotes.length > 400) {
+                release.releaseNotes.take(400) + "..."
+            } else {
+                release.releaseNotes
+            }
+            "\n\nNovidades:\n$clipped"
+        } else {
+            ""
+        }
+
+        val message =
+            "Versão atual: ${currentVersionLabel()}\n" +
+            "Nova versão: ${release.releaseName}\n" +
+            "Arquivo: ${release.apkName}$sizeMb\n\n" +
+            "A atualização instala por cima da versão atual, mantendo seus jogos, saves, memory cards e ajustes." +
+            notes
+
+        AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Atualização Disponível")
+            .setMessage(message)
+            .setPositiveButton("Baixar e Atualizar") { _, _ ->
+                if (!activity.packageManager.canRequestPackageInstalls()) {
+                    showInstallPermissionDialog(activity)
+                } else {
+                    downloadAndInstall(activity, release)
+                }
+            }
+            .setNeutralButton("Abrir no GitHub") { _, _ ->
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))
+                activity.startActivity(intent)
+            }
+            .setNegativeButton("Depois", null)
+            .show()
+    }
+
+    private fun showInstallPermissionDialog(activity: Activity) {
+        AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Permissão Necessária")
+            .setMessage(
+                "Para atualizar o PirateStation sem apagar o app atual, habilite \"Permitir desta fonte\" nas configurações do Android e tente novamente."
+            )
+            .setPositiveButton("Abrir Configurações") { _, _ ->
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${activity.packageName}")
+                )
+                activity.startActivity(intent)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun downloadAndInstall(activity: Activity, release: ReleaseInfo) {
+        val density = activity.resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+
+        val progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = release.apkSizeBytes <= 0L
+            max = 100
+            progress = 0
+        }
+        val statusText = TextView(activity).apply {
+            text = "Conectando ao GitHub..."
+            textSize = 13f
+            gravity = Gravity.START
+            setPadding(0, 0, 0, (10 * density).toInt())
+        }
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (12 * density).toInt(), pad, 0)
+            addView(statusText)
+            addView(progressBar)
+        }
+
+        val cancelled = AtomicBoolean(false)
+        val dialog = AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Baixando Atualização")
+            .setView(container)
+            .setCancelable(false)
+            .setNegativeButton("Cancelar") { _, _ -> cancelled.set(true) }
+            .show()
+
+        Thread {
+            try {
+                val updatesDir = ApkFileProvider.updatesDir(activity)
+                updatesDir.listFiles()?.forEach { it.delete() }
+                val targetFile = File(updatesDir, release.apkName)
+                val tempFile = File(updatesDir, "${release.apkName}.part")
+
+                downloadWithRedirects(release.apkUrl, tempFile, release.apkSizeBytes, cancelled) { downloaded, total ->
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed)
+                            return@runOnUiThread
+                        if (total > 0L) {
+                            val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                            progressBar.isIndeterminate = false
+                            progressBar.progress = pct
+                            statusText.text = String.format(
+                                Locale.US,
+                                "%.1f MB / %.1f MB (%d%%)",
+                                downloaded / (1024.0 * 1024.0),
+                                total / (1024.0 * 1024.0),
+                                pct
+                            )
+                        } else {
+                            progressBar.isIndeterminate = true
+                            statusText.text = String.format(
+                                Locale.US,
+                                "Baixado: %.1f MB",
+                                downloaded / (1024.0 * 1024.0)
+                            )
+                        }
+                    }
+                }
+
+                if (cancelled.get()) {
+                    tempFile.delete()
+                    return@Thread
+                }
+
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                activity.runOnUiThread {
+                    if (dialog.isShowing)
+                        dialog.dismiss()
+                    if (!activity.isFinishing && !activity.isDestroyed)
+                        launchApkInstaller(activity, targetFile)
+                }
+            } catch (e: Exception) {
+                activity.runOnUiThread {
+                    if (dialog.isShowing)
+                        dialog.dismiss()
+                    if (!cancelled.get() && !activity.isFinishing && !activity.isDestroyed) {
+                        showMessage(
+                            activity,
+                            "Falha no Download",
+                            "Não foi possível baixar a atualização.\n\nDetalhe: ${e.message ?: e.javaClass.simpleName}"
+                        )
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun downloadWithRedirects(
+        startUrl: String,
+        outputFile: File,
+        fallbackSize: Long,
+        cancelled: AtomicBoolean,
+        onProgress: (Long, Long) -> Unit
+    ) {
+        var currentUrl = startUrl
+        var conn: HttpURLConnection? = null
+        try {
+            for (redirect in 0..5) {
+                conn?.disconnect()
+                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "PirateStation-Android/${BuildConfig.VERSION_NAME}")
+                }
+                val code = conn.responseCode
+                if (code in 301..308 && code != 304) {
+                    val location = conn.getHeaderField("Location")
+                        ?: throw IllegalStateException("Redirect sem Location (HTTP $code)")
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    continue
+                }
+                if (code !in 200..299)
+                    throw IllegalStateException("HTTP $code")
+
+                val contentLength = conn.contentLengthLong.let { if (it > 0L) it else fallbackSize }
+                var downloaded = 0L
+                var lastUiUpdate = 0L
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(outputFile).use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (!cancelled.get()) {
+                            val read = input.read(buffer)
+                            if (read < 0)
+                                break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiUpdate >= 120L) {
+                                lastUiUpdate = now
+                                onProgress(downloaded, contentLength)
+                            }
+                        }
+                    }
+                }
+                if (!cancelled.get())
+                    onProgress(downloaded, contentLength)
+                return
+            }
+            throw IllegalStateException("Muitos redirecionamentos")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun launchApkInstaller(activity: Activity, apkFile: File) {
+        val uri = ApkFileProvider.uriFor(activity, apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        activity.startActivity(intent)
+    }
+
+    private fun showMessage(activity: Activity, title: String, message: String) {
+        AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+}

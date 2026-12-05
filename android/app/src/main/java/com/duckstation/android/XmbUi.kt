@@ -72,6 +72,11 @@ object Xmb {
     const val ICON_SYSTEM = "xmb/menu/system.png"
     const val ICON_ACHIEVEMENTS = "xmb/menu/achievements.png"
     const val ICON_ACHIEVEMENTS_INGAME = "xmb/menu/achievements_ingame.png"
+    const val ICON_SAVESTATE_INGAME = "xmb/menu/savestate_ingame.png"
+    const val ICON_CONTROLLER_INGAME = "xmb/menu/controller_ingame.png"
+    const val ICON_DISC_INGAME = "xmb/menu/disc_ingame.png"
+    const val ICON_GRAPHICS_INGAME = "xmb/menu/graphics_ingame.png"
+    const val ICON_FASTFORWARD_INGAME = "xmb/menu/fastforward_ingame.png"
     const val ICON_UI = "xmb/menu/ui.png"
     const val ICON_ADVANCED = "xmb/menu/advanced.png"
     const val ICON_SOUND = "xmb/menu/sound.png"
@@ -195,13 +200,16 @@ object Xmb {
     fun isWide(context: Context): Boolean =
         context.resources.configuration.screenWidthDp >= 720
 
-    /** Screen width used by the XMB axes (the category icons sit at 28% of it). */
+    /** Screen width used by the XMB axes (the category icons sit near the left edge at 8% of it). */
     fun axisWidth(context: Context): Int = context.resources.displayMetrics.widthPixels
+
+    /** Horizontal focal point shared by the category bar and item list. */
+    fun axisFocalX(context: Context): Int = max(dp(context, 46f), (axisWidth(context) * 0.08f).toInt())
 
     /** Left edge shared by both axes so the vertical column lines up under the active category. */
     fun axisStart(context: Context): Int {
         val iconSize = dp(context, 78f)
-        return max(dp(context, 10f), (axisWidth(context) * 0.28f).toInt() - iconSize / 2)
+        return max(dp(context, 10f), axisFocalX(context) - iconSize / 2)
     }
 
     /** XMB footer legend entry: PlayStation button icon (when given) plus its label. */
@@ -593,7 +601,7 @@ class XmbCategoryBar(context: Context) : HorizontalScrollView(context) {
         }
 
         // Empty space on both sides lets any category sit on the focal point, like the PS3 carousel.
-        val focal = (Xmb.axisWidth(context) * 0.28f).toInt()
+        val focal = Xmb.axisFocalX(context)
         val cellWidth = Xmb.dp(context, 106f)
         val side = max(0, focal - cellWidth / 2)
         row.setPadding(side, 0, side, 0)
@@ -647,7 +655,7 @@ class XmbCategoryBar(context: Context) : HorizontalScrollView(context) {
 
         post {
             val cell = cells.getOrNull(selectedIndex) ?: return@post
-            val focal = (Xmb.axisWidth(context) * 0.28f).toInt()
+            val focal = Xmb.axisFocalX(context)
             smoothScrollTo((cell.left + cell.width / 2 - focal).coerceAtLeast(0), 0)
         }
     }

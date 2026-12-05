@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.input.InputManager
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -88,6 +89,22 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var xmbMenuList: XmbItemList
     private var pauseMenuItems: List<XmbItem> = emptyList()
     private var editingControls: Boolean = false
+    private var inputManager: InputManager? = null
+    private var externalControllerConnected: Boolean = false
+
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {
+            updateTouchControlsVisibility()
+        }
+
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            updateTouchControlsVisibility()
+        }
+
+        override fun onInputDeviceChanged(deviceId: Int) {
+            updateTouchControlsVisibility()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -131,6 +148,11 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         root.addView(buildXmbPauseMenu(), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         setContentView(root)
         hideSystemUI()
+
+        inputManager = (getSystemService(Context.INPUT_SERVICE) as? InputManager)?.also {
+            it.registerInputDeviceListener(inputDeviceListener, Handler(Looper.getMainLooper()))
+        }
+        updateTouchControlsVisibility()
     }
 
     override fun onResume() {
@@ -145,6 +167,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             editingControls = false
             reloadControllerOverlay()
         }
+        updateTouchControlsVisibility()
         startAchievementPolling()
     }
 
@@ -157,6 +180,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         super.onDestroy()
+        inputManager?.unregisterInputDeviceListener(inputDeviceListener)
         stopAchievementPolling()
         notificationHandler.removeCallbacksAndMessages(null)
         NativeLib.nativeSetSurface(null, 0, 0)
@@ -195,6 +219,11 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         }
         val button = mapKeyCodeToPS1Button(keyCode)
         if (button >= 0 && isGamepadEvent(event)) {
+            if (!externalControllerConnected) {
+                externalControllerConnected = true
+                if (::controllerOverlay.isInitialized)
+                    controllerOverlay.visibility = View.GONE
+            }
             if (event.repeatCount == 0) {
                 NativeLib.nativeSetControllerButton(0, button, true)
             }
@@ -217,6 +246,12 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             event.action != MotionEvent.ACTION_MOVE
         ) {
             return super.onGenericMotionEvent(event)
+        }
+
+        if (!externalControllerConnected) {
+            externalControllerConnected = true
+            if (::controllerOverlay.isInitialized)
+                controllerOverlay.visibility = View.GONE
         }
 
         NativeLib.nativeSetControllerAxis(0, NativeLib.AXIS_LEFT_X, applyDeadzone(event.getAxisValue(MotionEvent.AXIS_X)))
@@ -290,29 +325,6 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private fun buildTouchOverlay(): FrameLayout {
         val rootOverlay = FrameLayout(this)
 
-        // Top-center compact translucent FF & Menu buttons (always visible)
-        val topCenterRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val menuBtn = TextView(this).apply {
-            text = "⏸ MENU"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = pillDrawable(Color.argb(0x55, 0, 0, 0), Color.argb(0x88, 255, 255, 255))
-            setPadding(dp(14), dp(7), dp(14), dp(7))
-            setOnClickListener { showPauseMenu() }
-        }
-        topCenterRow.addView(menuBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        rootOverlay.addView(
-            topCenterRow,
-            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(12)
-            }
-        )
-
         // Top-center achievement unlock popup: badge icon, title and description.
         notificationBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -357,9 +369,31 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         }
         reloadControllerOverlay()
 
-        controllerOverlay.visibility = if (touchControlsVisible) View.VISIBLE else View.GONE
         rootOverlay.addView(controllerOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        updateTouchControlsVisibility()
         return rootOverlay
+    }
+
+    private fun hasExternalController(): Boolean {
+        for (deviceId in InputDevice.getDeviceIds()) {
+            val device = InputDevice.getDevice(deviceId) ?: continue
+            if (device.isVirtual)
+                continue
+            val sources = device.sources
+            val isGamepad = (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            if (isGamepad)
+                return true
+        }
+        return false
+    }
+
+    private fun updateTouchControlsVisibility() {
+        externalControllerConnected = hasExternalController()
+        if (!::controllerOverlay.isInitialized)
+            return
+        val show = touchControlsVisible && !externalControllerConnected
+        controllerOverlay.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun reloadControllerOverlay() {
@@ -731,7 +765,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         }
         val headerText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         headerText.addView(TextView(this).apply {
-            text = "DuckStation XMB"
+            text = "PirateStation"
             textSize = 17f
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
@@ -745,11 +779,6 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             Xmb.shadow(this)
         })
         header.addView(headerText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-
-        val close = Xmb.squareIcon(this, "✕", 36, false, Color.WHITE, 16f).apply {
-            setOnClickListener { hidePauseMenu() }
-        }
-        header.addView(close, LinearLayout.LayoutParams(dp(36), dp(36)))
         column.addView(header)
 
         xmbMenuList = XmbItemList(this).apply {
@@ -780,36 +809,21 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private fun buildPauseMenuItems(): List<XmbItem> {
         val items = mutableListOf<XmbItem>()
         items.add(XmbItem("Retomar", "Continuar o jogo", "▶", Xmb.PS1_TRIANGLE) { hidePauseMenu() })
-        items.add(XmbItem("Salvar State", "Escolher slot de 1 a 5", "SAVE", Color.WHITE) {
-            showSaveLoadSlotDialog(isSave = true)
-        })
-        items.add(XmbItem("Carregar State", "Escolher slot de 1 a 5", "LOAD", Xmb.ACCENT) {
-            showSaveLoadSlotDialog(isSave = false)
-        })
-        items.add(XmbItem("Desfazer Load State", "Volta ao estado anterior ao último load", "UNDO", Color.WHITE) {
-            NativeLib.nativeUndoLoadState()
-            hidePauseMenu()
+        items.add(XmbItem("Save / Load State", "Salvar, carregar ou desfazer estado", "MEM", Xmb.ACCENT,
+            iconAsset = Xmb.ICON_SAVESTATE_INGAME) {
+            showSaveStateMenuDialog()
         })
         items.add(XmbItem(
             "Fast Forward", if (fastForward) "Ativado" else "Desativado",
-            if (fastForward) "ON" else "OFF", Xmb.PS1_YELLOW
+            if (fastForward) "ON" else "OFF", Xmb.PS1_YELLOW,
+            iconAsset = Xmb.ICON_FASTFORWARD_INGAME
         ) {
             toggleFastForward()
             hidePauseMenu()
         })
-        items.add(XmbItem(
-            "Turbo Speed", if (turboEnabled) "Ativado" else "Desativado",
-            if (turboEnabled) "ON" else "OFF", Xmb.PS1_YELLOW
-        ) {
-            turboEnabled = !turboEnabled
-            NativeLib.nativeSetTurbo(turboEnabled)
-            hidePauseMenu()
-        })
-        items.add(XmbItem("Gráficos (Ao Vivo)", "Resolução, PGXP, widescreen e proporção", "GPU", Xmb.PS1_SQUARE) {
-            showLiveGraphicsSettingsDialog()
-        })
-        items.add(XmbItem("Texturas (Ao Vivo)", "Dump e substituição de texturas", "TEX", Xmb.PS1_SQUARE) {
-            showLiveTextureSettingsDialog()
+        items.add(XmbItem("Gráficos e Texturas", "Resolução, PGXP, proporção e texturas (ao vivo)", "GPU", Xmb.PS1_SQUARE,
+            iconAsset = Xmb.ICON_GRAPHICS_INGAME) {
+            showLiveGraphicsAndTexturesDialog()
         })
         items.add(XmbItem("Conquistas", "Lista de conquistas do RetroAchievements", "RA", Xmb.PS1_YELLOW,
             iconAsset = Xmb.ICON_ACHIEVEMENTS_INGAME) {
@@ -818,42 +832,18 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         items.add(XmbItem("Cheats", "Abrir o menu de cheats do DuckStation", "CHT", Color.WHITE) {
             showCheatsDialog()
         })
-        items.add(XmbItem("Próximo Disco", "Trocar para o próximo disco do jogo", "DISC+", Color.WHITE) {
-            NativeLib.nativeSwitchDisc(true)
-            hidePauseMenu()
-        })
-        items.add(XmbItem("Disco Anterior", "Voltar para o disco anterior", "DISC-", Color.WHITE) {
-            NativeLib.nativeSwitchDisc(false)
-            hidePauseMenu()
-        })
-        items.add(XmbItem("Screenshot", "Salvar uma captura de tela", "PNG", Color.WHITE) {
-            NativeLib.nativeSaveScreenshot()
-            Toast.makeText(this, "Screenshot saved", Toast.LENGTH_SHORT).show()
-            hidePauseMenu()
+        items.add(XmbItem("Trocar Disco", "Avançar ou voltar disco do jogo", "DISC", Color.WHITE,
+            iconAsset = Xmb.ICON_DISC_INGAME) {
+            showDiscSwitchDialog()
         })
         items.add(XmbItem("Resetar Console", "Reiniciar o console emulado", "RESET", Xmb.PS1_CIRCLE) {
             NativeLib.nativeReset()
             hidePauseMenu()
         })
-        items.add(XmbItem(
-            if (touchControlsVisible) "Ocultar Controles Touch" else "Mostrar Controles Touch",
-            "Overlay de controle virtual na tela",
-            if (touchControlsVisible) "HIDE" else "SHOW", Color.WHITE
-        ) {
-            touchControlsVisible = !touchControlsVisible
-            PrefsHelper.prefs(this).edit()
-                .putBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, touchControlsVisible)
-                .apply()
-            controllerOverlay.visibility = if (touchControlsVisible) View.VISIBLE else View.GONE
-            hidePauseMenu()
-        })
-        items.add(XmbItem("Editar Controles", "Mover, redimensionar e ajustar opacidade", "PAD", Xmb.PS1_CIRCLE) {
+        items.add(XmbItem("Editar Controles", "Mover, redimensionar e ajustar opacidade", "PAD", Xmb.PS1_CIRCLE,
+            iconAsset = Xmb.ICON_CONTROLLER_INGAME) {
             editingControls = true
             startActivity(Intent(this, ControllerEditorActivity::class.java))
-        })
-        items.add(XmbItem("Menu Big Picture", "Abrir o menu interno do DuckStation", "BPM", Color.WHITE) {
-            NativeLib.nativeToggleFullscreenPauseMenu()
-            hidePauseMenu()
         })
         items.add(XmbItem("Sair do Jogo", "Encerrar a emulação", "EXIT", Xmb.PS1_CROSS) {
             xmbMenuOverlay.visibility = View.GONE
@@ -862,35 +852,139 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         return items
     }
 
-    private fun showSaveLoadSlotDialog(isSave: Boolean) {
-        val slots = arrayOf("Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5")
+    private fun showDiscSwitchDialog() {
+        val options = arrayOf("Próximo Disco", "Disco Anterior")
         darkDialogBuilder()
-            .setTitle(if (isSave) "Save State" else "Load State")
-            .setItems(slots) { _, which ->
-                val slot = which + 1
-                if (isSave) {
-                    NativeLib.nativeSaveState(slot)
-                    Toast.makeText(this, "Saved to Slot $slot", Toast.LENGTH_SHORT).show()
-                } else {
-                    NativeLib.nativeLoadState(slot)
-                    Toast.makeText(this, "Loaded Slot $slot", Toast.LENGTH_SHORT).show()
-                }
+            .setTitle("Trocar Disco")
+            .setItems(options) { _, which ->
+                NativeLib.nativeSwitchDisc(which == 0)
                 resumeFromMenu()
             }
+            .setNegativeButton("Cancelar") { _, _ -> resumeFromMenu() }
             .setOnCancelListener { resumeFromMenu() }
             .show()
     }
 
-    private fun showLiveGraphicsSettingsDialog() {
+    private fun showSaveStateMenuDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(8))
+        }
+
+        lateinit var dialog: AlertDialog
+
+        for (slot in 1..5) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(5), 0, dp(5))
+            }
+            val label = TextView(this).apply {
+                text = "Slot $slot"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+            val saveBtn = TextView(this).apply {
+                text = "Salvar"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                background = pillDrawable(Color.parseColor("#2A4D8F"), Color.parseColor("#58A6FF"))
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                setOnClickListener {
+                    NativeLib.nativeSaveState(slot)
+                    Toast.makeText(this@EmulationActivity, "Salvo no Slot $slot", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                    resumeFromMenu()
+                }
+            }
+            row.addView(saveBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                rightMargin = dp(8)
+            })
+
+            val loadBtn = TextView(this).apply {
+                text = "Carregar"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                background = pillDrawable(Color.parseColor("#243040"), Color.parseColor("#8FA0B8"))
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                setOnClickListener {
+                    NativeLib.nativeLoadState(slot)
+                    Toast.makeText(this@EmulationActivity, "Carregado Slot $slot", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                    resumeFromMenu()
+                }
+            }
+            row.addView(loadBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            layout.addView(row)
+        }
+
+        val undoBtn = TextView(this).apply {
+            text = "Desfazer Último Load State"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = pillDrawable(Color.parseColor("#4A2B2B"), Color.parseColor("#E06C75"))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                NativeLib.nativeUndoLoadState()
+                Toast.makeText(this@EmulationActivity, "Load State desfeito", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+                resumeFromMenu()
+            }
+        }
+        layout.addView(undoBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+
+        val scroll = ScrollView(this).apply { addView(layout) }
+        dialog = darkDialogBuilder()
+            .setTitle("Save / Load State")
+            .setView(scroll)
+            .setNegativeButton("Fechar") { _, _ -> resumeFromMenu() }
+            .setOnCancelListener { resumeFromMenu() }
+            .create()
+        dialog.show()
+    }
+
+    private fun applyCurrentTextureSettings() {
+        // Texture dumping/replacements require the texture cache, so keep it enabled while a feature is active.
+        if (!texCache && (texReplaceEnable || texReplaceVram || texPreload || texDump || texDumpVram)) {
+            texCache = true
+            PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, true).apply()
+        }
+
+        NativeLib.nativeApplyTextureSettings(
+            texReplaceEnable,
+            texReplaceVram,
+            texPreload,
+            texDump,
+            texDumpVram,
+            texCache,
+            PrefsHelper.getTexturesDir(this)
+        )
+    }
+
+    private fun showLiveGraphicsAndTexturesDialog() {
         val options = arrayOf(
             "Resolution Scale (${resolutionScale}x)",
             "PGXP (${if (pgxpEnabled) "On" else "Off"})",
             "Widescreen Hack (${if (widescreenHack) "On" else "Off"})",
             "Aspect Ratio (${PrefsHelper.ASPECT_RATIO_LABELS[aspectRatioIndex.coerceIn(0, 3)]})",
-            "Show FPS & Speed (${if (showFpsSpeed) "On" else "Off"})"
+            "Show FPS & Speed (${if (showFpsSpeed) "On" else "Off"})",
+            "Enable Texture Cache (${if (texCache) "On" else "Off"})",
+            "Dump Textures (${if (texDump) "On" else "Off"})",
+            "Dump VRAM Writes (${if (texDumpVram) "On" else "Off"})",
+            "Enable Texture Replacements (${if (texReplaceEnable) "On" else "Off"})",
+            "Preload Textures (${if (texPreload) "On" else "Off"})"
         )
         darkDialogBuilder()
-            .setTitle("Graphics Settings (Live)")
+            .setTitle("Gráficos e Texturas (Ao Vivo)")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
@@ -930,66 +1024,39 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         applyCurrentGraphicsSettings()
                         resumeFromMenu()
                     }
-                }
-            }
-            .setOnCancelListener { resumeFromMenu() }
-            .show()
-    }
-
-    private fun applyCurrentTextureSettings() {
-        // Texture dumping/replacements require the texture cache, so keep it enabled while a feature is active.
-        if (!texCache && (texReplaceEnable || texReplaceVram || texPreload || texDump || texDumpVram)) {
-            texCache = true
-            PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, true).apply()
-        }
-
-        NativeLib.nativeApplyTextureSettings(
-            texReplaceEnable,
-            texReplaceVram,
-            texPreload,
-            texDump,
-            texDumpVram,
-            texCache,
-            PrefsHelper.getTexturesDir(this)
-        )
-    }
-
-    private fun showLiveTextureSettingsDialog() {
-        val options = arrayOf(
-            "Enable Texture Cache (${if (texCache) "On" else "Off"})",
-            "Dump Textures (${if (texDump) "On" else "Off"})",
-            "Dump VRAM Writes (${if (texDumpVram) "On" else "Off"})",
-            "Enable Texture Replacements (${if (texReplaceEnable) "On" else "Off"})",
-            "Preload Textures (${if (texPreload) "On" else "Off"})"
-        )
-        darkDialogBuilder()
-            .setTitle("Texture Dump / Load (Live)")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> {
+                    5 -> {
                         texCache = !texCache
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, texCache).apply()
+                        applyCurrentTextureSettings()
+                        resumeFromMenu()
                     }
-                    1 -> {
+                    6 -> {
                         texDump = !texDump
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, texDump).apply()
+                        applyCurrentTextureSettings()
+                        resumeFromMenu()
                     }
-                    2 -> {
+                    7 -> {
                         texDumpVram = !texDumpVram
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, texDumpVram).apply()
+                        applyCurrentTextureSettings()
+                        resumeFromMenu()
                     }
-                    3 -> {
+                    8 -> {
                         texReplaceEnable = !texReplaceEnable
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, texReplaceEnable).apply()
+                        applyCurrentTextureSettings()
+                        resumeFromMenu()
                     }
-                    4 -> {
+                    9 -> {
                         texPreload = !texPreload
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, texPreload).apply()
+                        applyCurrentTextureSettings()
+                        resumeFromMenu()
                     }
                 }
-                applyCurrentTextureSettings()
-                resumeFromMenu()
             }
+            .setNegativeButton("Fechar") { _, _ -> resumeFromMenu() }
             .setOnCancelListener { resumeFromMenu() }
             .show()
     }

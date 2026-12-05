@@ -282,7 +282,7 @@ class MainActivity : Activity() {
                     showAchievementsStatusDialog()
                 })
                 items.add(XmbItem("Abrir Ajustes de Conquistas", "Login, hardcore e notificações",
-                    "SET", Color.WHITE, iconAsset = Xmb.ICON_UI) { openSettings() })
+                    "SET", Color.WHITE, iconAsset = Xmb.ICON_UI) { openSettings(6) })
                 items.add(XmbItem("Atualizar Status da Conta", "Recarregar dados do RetroAchievements",
                     "↻", Xmb.ACCENT, iconAsset = Xmb.ICON_UPDATES) {
                     refreshStatusLine()
@@ -292,16 +292,46 @@ class MainActivity : Activity() {
             }
 
             else -> {
-                items.add(XmbItem("Abrir Configurações", "Todas as opções do emulador na interface XMB",
-                    "SET", Xmb.PS1_CROSS, iconAsset = Xmb.ICON_UI) { openSettings() })
-                items.add(XmbItem("Sobre", "DuckStation XMB • emulador de PlayStation 1",
+                items.add(XmbItem("Geral", "Idioma, Fast Forward e comportamento geral",
+                    "GEN", Xmb.PS1_CROSS, iconAsset = Xmb.ICON_ADVANCED) { openSettings(0) })
+                items.add(XmbItem("BIOS", "Seleção e status da BIOS do PS1",
+                    "BIOS", Color.WHITE, iconAsset = Xmb.ICON_SYSTEM) { openSettings(1) })
+                items.add(XmbItem("Console", "Região, CPU e hardware do console",
+                    "PS1", Color.WHITE, iconAsset = Xmb.ICON_GAMES) { openSettings(2) })
+                items.add(XmbItem("Biblioteca", "Pastas de jogos e capas",
+                    "DIR", Color.WHITE, iconAsset = Xmb.ICON_SCRAPER) { openSettings(3) })
+                items.add(XmbItem("Gráficos", "Renderizador, resolução, PGXP e tela",
+                    "GPU", Xmb.PS1_SQUARE, iconAsset = Xmb.ICON_UI) { openSettings(4) })
+                items.add(XmbItem("Texturas", "Dump e substituição de texturas",
+                    "TEX", Xmb.PS1_SQUARE, iconAsset = Xmb.ICON_UI) { openSettings(5) })
+                items.add(XmbItem("Áudio", "Backend de som e volume",
+                    "SFX", Color.WHITE, iconAsset = Xmb.ICON_SOUND) { openSettings(7) })
+                items.add(XmbItem("Mem. Cards", "Slots e gerenciamento de Memory Cards",
+                    "MEM", Color.WHITE, iconAsset = Xmb.ICON_FOLDER) { openSettings(8) })
+                items.add(XmbItem("Controles", "Editor de botões virtuais e gamepad",
+                    "PAD", Xmb.PS1_CIRCLE, iconAsset = Xmb.ICON_CONTROLLERS) { openSettings(9) })
+                items.add(XmbItem("Sobre", "PirateStation • Créditos e links",
                     "INFO", Color.WHITE, iconAsset = Xmb.ICON_GAMES) {
-                    AlertDialog.Builder(this)
-                        .setTitle("DuckStation XMB")
-                        .setMessage("Interface XrossMediaBar portada do layout de referência.\n" +
-                            "Todas as configurações do emulador estão em Ajustes > Configurações.")
+                    val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Sobre o PirateStation")
+                        .setMessage(
+                            "Emulador de PlayStation 1 baseado no DuckStation.\n\n" +
+                            "Créditos:\n" +
+                            "• DuckStation (Connor McLaughlin / stenzek):\n" +
+                            "  https://github.com/stenzek/duckstation\n\n" +
+                            "• Tema XMB (jovemlcxx / es-theme-xmb-fcamod):\n" +
+                            "  https://github.com/jovemlcxx/es-theme-xmb-fcamod\n\n" +
+                            "• PirateStation (WINDROID-EMU):\n" +
+                            "  https://github.com/WINDROID-EMU/PirateStation\n\n" +
+                            "• Canal no YouTube:\n" +
+                            "  https://www.youtube.com/@ACASADOEMULADOR"
+                        )
                         .setPositiveButton("OK", null)
                         .show()
+                    dialog.findViewById<TextView>(android.R.id.message)?.let { msgView ->
+                        android.text.util.Linkify.addLinks(msgView, android.text.util.Linkify.WEB_URLS)
+                        msgView.movementMethod = android.text.method.LinkMovementMethod.getInstance()
+                    }
                 })
             }
         }
@@ -448,13 +478,16 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("RetroAchievements")
             .setMessage(achievementsStatusText())
-            .setPositiveButton("Abrir Ajustes") { _, _ -> openSettings() }
+            .setPositiveButton("Abrir Ajustes") { _, _ -> openSettings(6) }
             .setNegativeButton("Fechar", null)
             .show()
     }
 
-    private fun openSettings() {
-        startActivity(Intent(this, SettingsActivity::class.java))
+    private fun openSettings(category: Int = 0) {
+        startActivity(
+            Intent(this, SettingsActivity::class.java)
+                .putExtra(SettingsActivity.EXTRA_CATEGORY, category)
+        )
     }
 
     // ---------------------------------------------------------------------------------------------

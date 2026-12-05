@@ -37,6 +37,7 @@ import java.io.FileOutputStream
 class SettingsActivity : Activity() {
 
     companion object {
+        const val EXTRA_CATEGORY = "extra_category"
         private const val REQUEST_PICK_BIOS = 3001
         private const val REQUEST_ADD_GAME_DIR = 3002
     }
@@ -46,6 +47,8 @@ class SettingsActivity : Activity() {
     private lateinit var statusLine: TextView
 
     private var currentCategory = 0
+    private var singleCategoryMode = false
+    private lateinit var titleView: TextView
     private val categorySelection = IntArray(10)
     private val categoryItems = mutableListOf<MutableList<XmbItem>>()
 
@@ -66,6 +69,11 @@ class SettingsActivity : Activity() {
 
         repeat(categoryLabels.size) { categoryItems.add(mutableListOf()) }
 
+        val hasCategoryExtra = intent.hasExtra(EXTRA_CATEGORY)
+        val initialCategory = intent.getIntExtra(EXTRA_CATEGORY, 0).coerceIn(0, categoryLabels.lastIndex)
+        singleCategoryMode = hasCategoryExtra
+        currentCategory = initialCategory
+
         val root = FrameLayout(this)
         root.addView(XmbWaveBackground(this), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
@@ -74,10 +82,11 @@ class SettingsActivity : Activity() {
         }
 
         content.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        content.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.055f))
+        content.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, 0, if (singleCategoryMode) 0.03f else 0.055f))
 
         categoryBar = XmbCategoryBar(this).apply {
             setCategories(categoryLabels, categoryIcons)
+            visibility = if (singleCategoryMode) View.GONE else View.VISIBLE
             onCategorySelected = { index ->
                 XmbSound.systemBrowse(this@SettingsActivity)
                 selectCategory(index)
@@ -85,7 +94,7 @@ class SettingsActivity : Activity() {
         }
         content.addView(categoryBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        content.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.02f))
+        content.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, 0, if (singleCategoryMode) 0f else 0.02f))
 
         itemList = XmbItemList(this).apply {
             setPadding(Xmb.dp(this@SettingsActivity, 18f), 0, Xmb.dp(this@SettingsActivity, 10f), 0)
@@ -98,13 +107,14 @@ class SettingsActivity : Activity() {
                 categorySelection[currentCategory] = index
             }
         }
-        content.addView(itemList, LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.78f))
+        content.addView(itemList, LinearLayout.LayoutParams(MATCH_PARENT, 0, if (singleCategoryMode) 0.85f else 0.78f))
 
         content.addView(buildLegend(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         root.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         setContentView(root)
 
+        categoryBar.select(initialCategory, notify = false)
         rebuildItems()
     }
 
@@ -162,6 +172,18 @@ class SettingsActivity : Activity() {
         }
         row.addView(back, LinearLayout.LayoutParams(Xmb.dp(this, 36f), Xmb.dp(this, 36f)))
 
+        titleView = TextView(this).apply {
+            text = if (singleCategoryMode) categoryLabels[currentCategory] else ""
+            textSize = 18f
+            typeface = Xmb.bold(this@SettingsActivity)
+            setTextColor(Color.WHITE)
+            Xmb.shadow(this)
+            visibility = if (singleCategoryMode) View.VISIBLE else View.GONE
+        }
+        row.addView(titleView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            leftMargin = Xmb.dp(this@SettingsActivity, 14f)
+        })
+
         row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
         // Clock, date and status line removed: the XMB is cleaner and the screen stays full.
@@ -176,7 +198,8 @@ class SettingsActivity : Activity() {
             setPadding(Xmb.dp(this@SettingsActivity, 20f), Xmb.dp(this@SettingsActivity, 8f), Xmb.dp(this@SettingsActivity, 20f), Xmb.dp(this@SettingsActivity, 14f))
         }
         row.addView(Xmb.legendItem(this, Xmb.BUTTON_B, null, "Alterar"))
-        row.addView(Xmb.legendItem(this, null, "◀▶", "Categoria"))
+        if (!singleCategoryMode)
+            row.addView(Xmb.legendItem(this, null, "◀▶", "Categoria"))
         row.addView(Xmb.legendItem(this, null, "▲▼", "Rolar"))
         return row
     }

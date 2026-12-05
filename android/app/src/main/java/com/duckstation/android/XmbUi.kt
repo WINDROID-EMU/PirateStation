@@ -1,0 +1,991 @@
+package com.duckstation.android
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.SoundPool
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.LruCache
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.random.Random
+
+/**
+ * PS3 XMB (XrossMediaBar) toolkit. Colors, fonts, icons, sounds and layout metrics are taken from
+ * the es-theme-xmb-fcamod EmulationStation theme (_inc/colors/dark.xml, _inc/fonts, _inc/icons,
+ * _inc/sounds) and from the theme's background wallpaper (bg_1.png), so the app matches the real
+ * XMB look: free floating white line-art icons with soft shadows, FOT-NewRodin type, silk waves in
+ * an indigo blue field, the clock in the top right corner and the PSP line under the selected row.
+ */
+object Xmb {
+    // Sampled from the reference wallpaper (bg_1.png): deep indigo at the top, bright blue at the bottom.
+    const val BG_TOP = 0xFF23319C.toInt()
+    const val BG_MID = 0xFF2E49CB.toInt()
+    const val BG_BOT = 0xFF3554E0.toInt()
+
+    const val ACCENT = 0xFF9DB7FF.toInt()
+    const val TEXT = 0xFFFFFFFF.toInt()
+    const val TEXT_CC = 0xCCFFFFFF.toInt()
+    const val TEXT_88 = 0x88FFFFFF.toInt()
+    const val TEXT_77 = 0x77FFFFFF.toInt()
+    const val TEXT_DIM = TEXT_88
+
+    const val PS1_TRIANGLE = 0xFF00B89C.toInt()
+    const val PS1_CIRCLE = 0xFFF04747.toInt()
+    const val PS1_CROSS = 0xFF4A90E2.toInt()
+    const val PS1_SQUARE = 0xFFE26AA5.toInt()
+    const val PS1_YELLOW = 0xFFFACC15.toInt()
+
+    // XMB menu icons shipped from the theme, used by the horizontal and vertical axes.
+    const val ICON_GAMES = "xmb/menu/games.png"
+    const val ICON_SYSTEM = "xmb/menu/system.png"
+    const val ICON_ACHIEVEMENTS = "xmb/menu/achievements.png"
+    const val ICON_UI = "xmb/menu/ui.png"
+    const val ICON_ADVANCED = "xmb/menu/advanced.png"
+    const val ICON_SOUND = "xmb/menu/sound.png"
+    const val ICON_CONTROLLERS = "xmb/menu/controllers.png"
+    const val ICON_SCRAPER = "xmb/menu/scraper.png"
+    const val ICON_UPDATES = "xmb/menu/updates.png"
+    const val ICON_NETWORK = "xmb/menu/network.png"
+    const val ICON_QUIT = "xmb/menu/quit.png"
+    const val ICON_RESTART = "xmb/menu/restart.png"
+    const val ICON_GAME = "xmb/placeholders/game.png"
+    const val ICON_FOLDER = "xmb/placeholders/folder.png"
+    const val LINE = "xmb/line.png"
+    const val BUTTON_A = "xmb/buttons/a.png"
+    const val BUTTON_B = "xmb/buttons/b.png"
+    const val BUTTON_START = "xmb/buttons/start.png"
+
+    private var regularTypeface: Typeface? = null
+    private var boldTypeface: Typeface? = null
+
+    private val clockFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+    private val dateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())
+
+    fun dp(context: Context, value: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
+
+    /** FOT-NewRodin Pro DB, the XMB regular font (theme: fontRegular). */
+    fun regular(context: Context): Typeface {
+        val cached = regularTypeface
+        if (cached != null)
+            return cached
+        val font = try {
+            Typeface.createFromAsset(context.applicationContext.assets, "xmb/fonts/NewRodinDB.otf")
+        } catch (e: Exception) {
+            Typeface.create("sans-serif", Typeface.NORMAL)
+        }
+        regularTypeface = font
+        return font
+    }
+
+    /** FOT-NewRodin Pro B, the XMB bold font used by names and the active entries (fontBold). */
+    fun bold(context: Context): Typeface {
+        val cached = boldTypeface
+        if (cached != null)
+            return cached
+        val font = try {
+            Typeface.createFromAsset(context.applicationContext.assets, "xmb/fonts/NewRodinB.otf")
+        } catch (e: Exception) {
+            Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        boldTypeface = font
+        return font
+    }
+
+    /** XMB text glow: a dark soft shadow (theme: textGlowColor 0a103010, size 3, offset 2 3). */
+    fun shadow(view: TextView) {
+        val context = view.context
+        view.setShadowLayer(dp(context, 3f).toFloat(), dp(context, 0.5f).toFloat(), dp(context, 1.5f).toFloat(), 0xB308122E.toInt())
+    }
+
+    /** PS3 clock (top right corner). */
+    fun clockTime(): String = LocalTime.now().format(clockFormatter)
+
+    /** PS3 date under the clock. */
+    fun clockDate(): String = LocalDate.now().format(dateFormatter)
+
+    /** Square icon background used by the app's value badges. */
+    fun squareBackground(context: Context, active: Boolean, fillAlpha: Int = 0x1A): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = max(2f, dp(context, 1f).toFloat())
+            setColor(if (active) 0x40FFFFFF.toInt() else (fillAlpha shl 24) or 0xFFFFFF)
+            setStroke(max(1, dp(context, 1f)), if (active) Color.WHITE else 0x66FFFFFF.toInt())
+        }
+    }
+
+    /** Small square badge with glyph/value text (setting values, search, discs...). */
+    fun squareIcon(
+        context: Context,
+        glyph: String,
+        sizeDp: Int,
+        active: Boolean,
+        glyphColor: Int = Color.WHITE,
+        textSizeSp: Float = if (sizeDp >= 56) 22f else 15f
+    ): TextView {
+        val size = dp(context, sizeDp.toFloat())
+        return TextView(context).apply {
+            text = glyph
+            textSize = textSizeSp
+            gravity = Gravity.CENTER
+            typeface = regular(context)
+            letterSpacing = 0f
+            setTextColor(glyphColor)
+            background = squareBackground(context, active)
+            if (active) {
+                scaleX = 1.12f
+                scaleY = 1.12f
+                elevation = dp(context, 10f).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(size, size)
+        }
+    }
+
+    /** Deterministic black-label PS1 cover colors, picked from the title like the reference artwork. */
+    fun coverColorsFor(title: String): Pair<Int, Int> {
+        val palette = arrayOf(
+            0xFFD97706.toInt() to 0xFFFACC15.toInt(),
+            0xFF1E293B.toInt() to 0xFF38BDF8.toInt(),
+            0xFF4C1D95.toInt() to 0xFFF43F5E.toInt(),
+            0xFF991B1B.toInt() to 0xFFF8FAFC.toInt(),
+            0xFF065F46.toInt() to 0xFF34D399.toInt(),
+            0xFF7F1D1D.toInt() to 0xFFFCA5A5.toInt(),
+            0xFF1D4ED8.toInt() to 0xFFEF4444.toInt(),
+            0xFF312E81.toInt() to 0xFFA78BFA.toInt()
+        )
+        var hash = 0
+        for (ch in title) hash = (hash * 31 + ch.code) and 0x7FFFFFFF
+        return palette[hash % palette.size]
+    }
+
+    /** True when the display is wide enough to behave like the desktop layout. */
+    fun isWide(context: Context): Boolean =
+        context.resources.configuration.screenWidthDp >= 720
+
+    /** Screen width used by the XMB axes (the category icons sit at 28% of it). */
+    fun axisWidth(context: Context): Int = context.resources.displayMetrics.widthPixels
+
+    /** Left edge shared by both axes so the vertical column lines up under the active category. */
+    fun axisStart(context: Context): Int {
+        val iconSize = dp(context, 78f)
+        return max(dp(context, 10f), (axisWidth(context) * 0.28f).toInt() - iconSize / 2)
+    }
+
+    /** XMB footer legend entry: PlayStation button icon (when given) plus its label. */
+    fun legendItem(context: Context, asset: String?, key: String?, label: String): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, dp(context, 18f), 0)
+        }
+        val bitmap = asset?.let { XmbGlyphs.bitmap(context, it) }
+        if (bitmap != null) {
+            row.addView(ImageView(context).apply {
+                setImageBitmap(bitmap)
+                layoutParams = LinearLayout.LayoutParams(dp(context, 16f), dp(context, 16f)).apply {
+                    rightMargin = dp(context, 5f)
+                }
+            })
+        }
+        val text = (key ?: "") + (if (key.isNullOrEmpty()) "" else "  ") + label
+        row.addView(TextView(context).apply {
+            this.text = text
+            textSize = 11f
+            typeface = regular(context)
+            letterSpacing = 0.01f
+            setTextColor(TEXT_CC)
+            shadow(this)
+        })
+        return row
+    }
+}
+
+/** Bitmap cache for the XMB asset icons/line (the theme ships 358x358 RGBA PNGs). */
+object XmbGlyphs {
+    private val cache = LruCache<String, Bitmap>(16 * 1024)
+
+    fun bitmap(context: Context, assetPath: String): Bitmap? {
+        cache.get(assetPath)?.let { return it }
+        return try {
+            context.applicationContext.assets.open(assetPath).use { stream ->
+                BitmapFactory.decodeStream(stream)?.also { cache.put(assetPath, it) }
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+
+/** XMB UI sounds, played from the theme's wav set (scroll, select, back, launch, systembrowse, favorite). */
+object XmbSound {
+    private var pool: SoundPool? = null
+    private val ids = HashMap<String, Int>()
+
+    private fun ensure(context: Context): SoundPool? {
+        pool?.let { return it }
+        val app = context.applicationContext
+        val created = try {
+            SoundPool.Builder()
+                .setMaxStreams(4)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .build()
+        } catch (e: Exception) {
+            return null
+        }
+        for (name in arrayOf("scroll", "select", "back", "launch", "systembrowse", "favorite", "quicksysselect")) {
+            try {
+                ids[name] = app.assets.openFd("xmb/sounds/$name.wav").use { descriptor ->
+                    created.load(descriptor, 1)
+                }
+            } catch (e: Exception) {
+                // A missing sample just stays silent.
+            }
+        }
+        pool = created
+        return created
+    }
+
+    fun play(context: Context, name: String) {
+        if (PrefsHelper.prefs(context).getBoolean(PrefsHelper.KEY_AUDIO_MUTED, false))
+            return
+        val soundPool = ensure(context) ?: return
+        val id = ids[name] ?: return
+        try {
+            soundPool.play(id, 1f, 1f, 1, 0, 1f)
+        } catch (e: Exception) {
+            // Never let a cue break navigation.
+        }
+    }
+
+    fun scroll(context: Context) = play(context, "scroll")
+    fun select(context: Context) = play(context, "select")
+    fun back(context: Context) = play(context, "back")
+    fun launch(context: Context) = play(context, "launch")
+    fun systemBrowse(context: Context) = play(context, "systembrowse")
+    fun favorite(context: Context) = play(context, "favorite")
+}
+
+/**
+ * Free floating XMB icon (theme PSP style): the PNG already carries its soft shadow, the active one
+ * gets the PS3 white bloom behind it.
+ */
+class XmbIconView(context: Context, assetPath: String) : View(context) {
+
+    private val bitmap: Bitmap? = XmbGlyphs.bitmap(context, assetPath)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val destination = RectF()
+
+    var glow: Float = 0f
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            haloPaint.shader = RadialGradient(
+                w / 2f, h / 2f, w * 0.78f,
+                intArrayOf(0x77FFFFFF, 0x33FFFFFF, 0x00FFFFFF),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f)
+            return
+
+        if (glow > 0f) {
+            haloPaint.alpha = (glow * 160f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(w / 2f, h / 2f, w * 0.78f, haloPaint)
+        }
+
+        val picture = bitmap ?: return
+        destination.set(0f, 0f, w, h)
+        canvas.drawBitmap(picture, null, destination, paint)
+    }
+}
+
+/** PS3 top-right clock: time in FOT-NewRodin DB, date under it. */
+class XmbClockPanel(context: Context) : LinearLayout(context) {
+
+    private val timeView: TextView
+    private val dateView: TextView
+    private val handler = Handler(Looper.getMainLooper())
+    private val refresher = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, 20000)
+        }
+    }
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.END
+        timeView = TextView(context).apply {
+            textSize = 21f
+            gravity = Gravity.END
+            setTextColor(0xFFFFFFFF.toInt())
+            typeface = Xmb.regular(context)
+            letterSpacing = 0.03f
+            Xmb.shadow(this)
+        }
+        dateView = TextView(context).apply {
+            textSize = 10.5f
+            gravity = Gravity.END
+            setTextColor(0xCCFFFFFF.toInt())
+            typeface = Xmb.regular(context)
+            letterSpacing = 0.02f
+            Xmb.shadow(this)
+        }
+        addView(timeView)
+        addView(dateView)
+        refresh()
+    }
+
+    private fun refresh() {
+        timeView.text = Xmb.clockTime()
+        dateView.text = Xmb.clockDate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        handler.removeCallbacks(refresher)
+        handler.post(refresher)
+    }
+
+    override fun onDetachedFromWindow() {
+        handler.removeCallbacks(refresher)
+        super.onDetachedFromWindow()
+    }
+}
+
+/** Animated XMB background: the wallpaper gradient, horizon glow, silk waves with bright crests, particles. */
+class XmbWaveBackground(context: Context) : View(context) {
+
+    private class Particle {
+        var x = Random.nextFloat()
+        var y = Random.nextFloat()
+        val size = 1.2f + Random.nextFloat() * 2.2f
+        val vx = 0.00022f + Random.nextFloat() * 0.00045f
+        val vy = -0.00018f + Random.nextFloat() * 0.00036f
+        val alpha = 0.25f + Random.nextFloat() * 0.65f
+    }
+
+    private val backgroundPaint = Paint()
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val crestPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.2f
+        color = 0x55FFFFFF
+    }
+    private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private val crestPath = Path()
+    private val startTime = SystemClock.uptimeMillis()
+    private var lastFrame = startTime
+    private val particles = Array(46) { Particle() }
+
+    init {
+        setBackgroundColor(Xmb.BG_BOT)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0)
+            return
+
+        backgroundPaint.shader = LinearGradient(
+            0f, 0f, 0f, h.toFloat(),
+            intArrayOf(Xmb.BG_TOP, Xmb.BG_MID, Xmb.BG_BOT), floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP
+        )
+        glowPaint.shader = RadialGradient(
+            w * 0.5f, h * 0.64f, max(w, h) * 0.66f,
+            intArrayOf(0x666E8DFF, Color.TRANSPARENT), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+        )
+        vignettePaint.shader = RadialGradient(
+            w / 2f, h / 2f, max(w, h) * 0.8f,
+            intArrayOf(Color.TRANSPARENT, 0x99030A28.toInt()), floatArrayOf(0.45f, 1f), Shader.TileMode.CLAMP
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val now = SystemClock.uptimeMillis()
+        val dt = ((now - lastFrame).coerceAtMost(64L) / 1000f)
+        lastFrame = now
+
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f)
+            return
+
+        canvas.drawRect(0f, 0f, w, h, backgroundPaint)
+        canvas.drawRect(0f, 0f, w, h, glowPaint)
+
+        val time = (now - startTime) * 0.00075f
+        for (layer in 0 until 3) {
+            val baseY = h * (0.50f + layer * 0.075f)
+            val amplitude = min(h * 0.075f, Xmb.dp(context, 58f).toFloat()) * (1f - layer * 0.12f)
+            val frequency = 0.0017f + layer * 0.00042f
+            val phase = time * (1f + layer * 0.18f) + layer * 1.7f
+
+            path.reset()
+            crestPath.reset()
+            var x = -24f
+            var first = true
+            while (x <= w + 24f) {
+                val y = baseY + sin(x * frequency + phase) * amplitude +
+                    cos(x * frequency * 0.52f - phase * 0.68f) * (amplitude * 0.48f)
+                if (first) {
+                    path.moveTo(x, y)
+                    crestPath.moveTo(x, y)
+                    first = false
+                } else {
+                    path.lineTo(x, y)
+                    crestPath.lineTo(x, y)
+                }
+                x += 8f
+            }
+            path.lineTo(w + 24f, h + 24f)
+            path.lineTo(-24f, h + 24f)
+            path.close()
+
+            wavePaint.shader = LinearGradient(
+                0f, baseY - amplitude, 0f, h,
+                intArrayOf(0x003E63E0, 0x993E63E0.toInt()), null, Shader.TileMode.CLAMP
+            )
+            wavePaint.alpha = (150 - layer * 30).coerceAtLeast(36)
+            wavePaint.color = 0xFF9DB8FF.toInt()
+            canvas.drawPath(path, wavePaint)
+
+            // Soft silk crest with a thinner highlight right under it.
+            crestPaint.alpha = (52 - layer * 10).coerceAtLeast(14)
+            crestPaint.strokeWidth = 1.1f
+            canvas.drawPath(crestPath, crestPaint)
+            canvas.save()
+            canvas.translate(0f, amplitude * 0.32f)
+            crestPaint.alpha = (28 - layer * 6).coerceAtLeast(8)
+            canvas.drawPath(crestPath, crestPaint)
+            canvas.restore()
+        }
+
+        particlePaint.color = Color.WHITE
+        for (particle in particles) {
+            particle.x += particle.vx * dt * 60f
+            particle.y += particle.vy * dt * 60f
+            if (particle.x > 1f) particle.x -= 1f
+            if (particle.x < 0f) particle.x += 1f
+            if (particle.y > 1f) particle.y -= 1f
+            if (particle.y < 0f) particle.y += 1f
+            particlePaint.alpha = (particle.alpha * 255f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(particle.x * w, particle.y * h, particle.size, particlePaint)
+        }
+
+        canvas.drawRect(0f, 0f, w, h, vignettePaint)
+        postInvalidateOnAnimation()
+    }
+}
+
+/** Horizontal XMB category axis: free floating icon + caption, active icon pulses with the PS3 bloom. */
+class XmbCategoryBar(context: Context) : HorizontalScrollView(context) {
+
+    private val row = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.TOP
+    }
+    private val cells = mutableListOf<LinearLayout>()
+    private val icons = mutableListOf<XmbIconView>()
+    private val captions = mutableListOf<TextView>()
+    private var pulse: ValueAnimator? = null
+
+    var selectedIndex: Int = 0
+        private set
+
+    var onCategorySelected: ((Int) -> Unit)? = null
+
+    init {
+        isHorizontalScrollBarEnabled = false
+        clipToPadding = false
+        addView(row, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    fun setCategories(labels: List<String>, iconAssets: List<String>) {
+        row.removeAllViews()
+        cells.clear()
+        icons.clear()
+        captions.clear()
+
+        labels.forEachIndexed { index, label ->
+            val cell = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(Xmb.dp(context, 14f), Xmb.dp(context, 4f), Xmb.dp(context, 14f), Xmb.dp(context, 4f))
+                setOnClickListener { select(index, notify = true) }
+            }
+
+            val iconSize = Xmb.dp(context, 78f)
+            val icon = XmbIconView(context, iconAssets.getOrElse(index) { Xmb.ICON_GAMES })
+            cell.addView(icon, LinearLayout.LayoutParams(iconSize, iconSize))
+
+            val caption = TextView(context).apply {
+                text = label
+                textSize = if (label.length > 8) 10.5f else 12.5f
+                gravity = Gravity.CENTER
+                typeface = Xmb.regular(context)
+                letterSpacing = 0.01f
+                setTextColor(Color.WHITE)
+                isSingleLine = true
+                Xmb.shadow(this)
+                setPadding(0, Xmb.dp(context, 8f), 0, 0)
+            }
+            cell.addView(caption)
+
+            cells.add(cell)
+            icons.add(icon)
+            captions.add(caption)
+            row.addView(cell)
+        }
+
+        // Empty space on both sides lets any category sit on the focal point, like the PS3 carousel.
+        val focal = (Xmb.axisWidth(context) * 0.28f).toInt()
+        val cellWidth = Xmb.dp(context, 106f)
+        val side = max(0, focal - cellWidth / 2)
+        row.setPadding(side, 0, side, 0)
+
+        updateSelection(scroll = false)
+    }
+
+    fun select(index: Int, notify: Boolean) {
+        if (index == selectedIndex)
+            return
+        selectedIndex = index.coerceIn(0, max(0, cells.size - 1))
+        updateSelection(scroll = true)
+        if (notify)
+            onCategorySelected?.invoke(selectedIndex)
+    }
+
+    private fun updateSelection(scroll: Boolean) {
+        pulse?.cancel()
+        pulse = null
+
+        cells.forEachIndexed { index, cell ->
+            val active = index == selectedIndex
+            cell.alpha = if (active) 1f else 0.62f
+
+            val icon = icons.getOrNull(index) ?: return@forEachIndexed
+            icon.scaleX = if (active) 1.06f else 0.86f
+            icon.scaleY = icon.scaleX
+            if (!active)
+                icon.glow = 0f
+
+            captions.getOrNull(index)?.apply {
+                typeface = if (active) Xmb.bold(context) else Xmb.regular(context)
+                setTextColor(if (active) Color.WHITE else Xmb.TEXT_88)
+            }
+        }
+
+        // The active icon breathes with the XMB bloom.
+        icons.getOrNull(selectedIndex)?.let { activeIcon ->
+            pulse = ValueAnimator.ofFloat(0.35f, 1f).apply {
+                duration = 1600
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener { activeIcon.glow = it.animatedValue as Float }
+                start()
+            }
+        }
+
+        if (!scroll)
+            return
+
+        post {
+            val cell = cells.getOrNull(selectedIndex) ?: return@post
+            val focal = (Xmb.axisWidth(context) * 0.28f).toInt()
+            smoothScrollTo((cell.left + cell.width / 2 - focal).coerceAtLeast(0), 0)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        pulse?.cancel()
+        pulse = null
+        super.onDetachedFromWindow()
+    }
+}
+
+/** One row of the vertical XMB item column. */
+class XmbItem(
+    val title: String,
+    val subtitle: String,
+    val badge: String,
+    val badgeColor: Int = Color.WHITE,
+    val cover: Ps1CoverData? = null,
+    val coverPath: String? = null,
+    val iconAsset: String? = null,
+    val action: () -> Unit
+)
+
+/** Black-label PS1 square cover data (title, serial, region and colors). */
+class Ps1CoverData(
+    val title: String,
+    val serial: String,
+    val region: String,
+    val color1: Int,
+    val color2: Int
+)
+
+/** Vertical XMB item axis: icon + title + subtitle, active row bright with the PSP line under it. */
+class XmbItemList(context: Context) : ScrollView(context) {
+
+    private val column = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, Xmb.dp(context, 8f), 0, Xmb.dp(context, 24f))
+    }
+    private val rows = mutableListOf<LinearLayout>()
+    private val rowTitles = mutableListOf<TextView>()
+    private val rowIcons = mutableListOf<View>()
+    private val rowLines = mutableListOf<View>()
+
+    private var items: List<XmbItem> = emptyList()
+
+    var selectedIndex: Int = 0
+        private set
+
+    var onItemActivated: ((Int) -> Unit)? = null
+    var onSelectionChanged: ((Int) -> Unit)? = null
+
+    init {
+        isVerticalScrollBarEnabled = false
+        clipToPadding = false
+        addView(column, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0)
+            return
+        // Keep the vertical icons centered under the active category icon (the XMB axis).
+        val axis = Xmb.axisStart(context) + Xmb.dp(context, 8f)
+        if (paddingLeft != axis)
+            setPadding(axis, 0, Xmb.dp(context, 10f), 0)
+    }
+
+    fun setItems(newItems: List<XmbItem>, selection: Int) {
+        items = newItems
+        selectedIndex = selection.coerceIn(0, max(0, newItems.size - 1))
+        rebuild()
+    }
+
+    fun setSelected(index: Int, notify: Boolean) {
+        if (index == selectedIndex)
+            return
+        selectedIndex = index.coerceIn(0, max(0, items.size - 1))
+        updateSelection(scroll = true)
+        if (notify)
+            onSelectionChanged?.invoke(selectedIndex)
+    }
+
+    private fun rebuild() {
+        column.removeAllViews()
+        rows.clear()
+        rowTitles.clear()
+        rowIcons.clear()
+        rowLines.clear()
+
+        items.forEachIndexed { index, item ->
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(Xmb.dp(context, 4f), Xmb.dp(context, 4f), Xmb.dp(context, 4f), Xmb.dp(context, 4f))
+                isClickable = true
+                setOnClickListener {
+                    selectedIndex = index
+                    updateSelection(scroll = true)
+                    onSelectionChanged?.invoke(index)
+                    onItemActivated?.invoke(index)
+                }
+            }
+
+            val metrics = resources.displayMetrics
+            val landscape = metrics.widthPixels > metrics.heightPixels
+            val rowPx = (metrics.heightPixels * if (landscape) 0.15f else 0.115f).toInt()
+                .coerceIn(Xmb.dp(context, 46f), Xmb.dp(context, 116f))
+            val iconSize = max(Xmb.dp(context, 40f), rowPx - Xmb.dp(context, 26f))
+            val icon: View = when {
+                item.cover != null -> Ps1CoverView(context).apply {
+                    setCover(item.cover)
+                    XmbCovers.loadInto(this, item.coverPath, iconSize)
+                }
+                item.iconAsset != null -> XmbIconView(context, item.iconAsset)
+                else -> Xmb.squareIcon(context, item.badge, 56, false, item.badgeColor, badgeTextSize(item.badge))
+            }
+            row.addView(icon, LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                rightMargin = Xmb.dp(context, 16f)
+            })
+
+            val textColumn = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            val title = TextView(context).apply {
+                text = item.title
+                textSize = if (landscape) 14.5f else 16f
+                typeface = Xmb.regular(context)
+                letterSpacing = 0.01f
+                setTextColor(Color.WHITE)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                Xmb.shadow(this)
+            }
+            textColumn.addView(title)
+            textColumn.addView(TextView(context).apply {
+                text = item.subtitle
+                textSize = if (landscape) 10.5f else 11.5f
+                typeface = Xmb.regular(context)
+                letterSpacing = 0.01f
+                setTextColor(Xmb.TEXT_CC)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, Xmb.dp(context, 2f), 0, 0)
+                Xmb.shadow(this)
+            })
+
+            // The PSP XMB line under the selected entry (theme: _inc/icons/psp-style/line.png).
+            val line = ImageView(context).apply {
+                val bitmap = XmbGlyphs.bitmap(context, Xmb.LINE)
+                if (bitmap != null)
+                    setImageBitmap(bitmap)
+                scaleType = ImageView.ScaleType.FIT_XY
+                alpha = 0.9f
+                visibility = View.INVISIBLE
+            }
+            textColumn.addView(line, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Xmb.dp(context, 8f)
+            ).apply { topMargin = Xmb.dp(context, 4f) })
+
+            row.addView(textColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowPx)
+
+            rows.add(row)
+            rowTitles.add(title)
+            rowIcons.add(icon)
+            rowLines.add(line)
+            column.addView(row)
+        }
+
+        updateSelection(scroll = false)
+    }
+
+    private fun badgeTextSize(badge: String): Float = when {
+        badge.length >= 6 -> 9f
+        badge.length >= 4 -> 11f
+        else -> 14f
+    }
+
+    private fun updateSelection(scroll: Boolean) {
+        rows.forEachIndexed { index, row ->
+            val distance = abs(index - selectedIndex)
+            row.alpha = when (distance) {
+                0 -> 1f
+                1 -> 0.55f
+                2 -> 0.36f
+                else -> 0.24f
+            }
+            row.translationX = if (distance == 0) Xmb.dp(context, 6f).toFloat() else 0f
+
+            when (val icon = rowIcons.getOrNull(index)) {
+                is XmbIconView -> icon.glow = if (distance == 0) 0.8f else 0f
+                is Ps1CoverView -> icon.alpha = if (distance == 0) 1f else 0.9f
+                else -> {}
+            }
+
+            rowTitles.getOrNull(index)?.apply {
+                typeface = if (distance == 0) Xmb.bold(context) else Xmb.regular(context)
+                setTextColor(if (distance == 0) Color.WHITE else Xmb.TEXT_88)
+            }
+            rowLines.getOrNull(index)?.visibility = if (distance == 0) View.VISIBLE else View.INVISIBLE
+        }
+
+        if (!scroll)
+            return
+
+        post {
+            val row = rows.getOrNull(selectedIndex) ?: return@post
+            val target = (row.top - Xmb.dp(context, 8f)).coerceAtLeast(0)
+            smoothScrollTo(0, target)
+        }
+    }
+}
+
+/** Square black-label PS1 box art: dark spine, gradient face, region chip and title plate. */
+class Ps1CoverView(context: Context) : View(context) {
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+
+    private var coverTitle: String = ""
+    private var region: String = ""
+    private var color1: Int = 0xFF1E293B.toInt()
+    private var color2: Int = 0xFF38BDF8.toInt()
+    private var coverBitmap: Bitmap? = null
+
+    fun setCover(data: Ps1CoverData?) {
+        if (data == null)
+            return
+        coverTitle = data.title
+        region = data.region
+        color1 = data.color1
+        color2 = data.color2
+        invalidate()
+    }
+
+    /** Paints a real cover image (from the covers folder) instead of the generated artwork. */
+    fun setCoverBitmap(bitmap: Bitmap?) {
+        if (coverBitmap === bitmap)
+            return
+        coverBitmap = bitmap
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f)
+            return
+
+        val bitmap = coverBitmap
+        if (bitmap != null) {
+            drawCoverBitmap(canvas, bitmap, w, h)
+            return
+        }
+
+        val spine = w * 0.22f
+
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = 0xFF111317.toInt()
+        canvas.drawRect(0f, 0f, spine, h, paint)
+
+        paint.shader = LinearGradient(spine, 0f, w, h, color1, color2, Shader.TileMode.CLAMP)
+        canvas.drawRect(spine, 0f, w, h, paint)
+        paint.shader = null
+
+        // Spine label, rotated like the PAL/NTSC black-label covers.
+        canvas.save()
+        canvas.rotate(90f, spine / 2f, h / 2f)
+        textPaint.color = 0xE6FFFFFF.toInt()
+        textPaint.textSize = max(5f, h * 0.055f)
+        textPaint.textAlign = Paint.Align.CENTER
+        canvas.drawText("PLAYSTATION", spine / 2f, h / 2f + textPaint.textSize / 3f, textPaint)
+        canvas.restore()
+        paint.color = 0xBFFFFFFF.toInt()
+        canvas.drawRect(spine / 2f - h * 0.02f, h * 0.85f, spine / 2f + h * 0.02f, h * 0.85f + h * 0.02f, paint)
+
+        // Region chip.
+        if (region.isNotEmpty()) {
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.textSize = max(5f, h * 0.075f)
+            val chipWidth = textPaint.measureText(region) + h * 0.06f
+            val chipHeight = textPaint.textSize + h * 0.04f
+            paint.color = 0xB3000000.toInt()
+            canvas.drawRect(spine + h * 0.06f, h * 0.06f, spine + h * 0.06f + chipWidth, h * 0.06f + chipHeight, paint)
+            textPaint.color = Color.WHITE
+            canvas.drawText(region, spine + h * 0.09f, h * 0.06f + textPaint.textSize, textPaint)
+        }
+
+        // Title plate with the left white border, like the reference art.
+        textPaint.textSize = max(6f, h * 0.085f)
+        val maxTextWidth = w - spine - h * 0.12f
+        var title = coverTitle
+        if (textPaint.measureText(title) > maxTextWidth) {
+            while (title.isNotEmpty() && textPaint.measureText("$title…") > maxTextWidth)
+                title = title.dropLast(1)
+            title = "$title…"
+        }
+        val plateTop = h * 0.62f
+        val plateBottom = min(h, plateTop + textPaint.textSize + h * 0.06f)
+        paint.color = 0xA6000000.toInt()
+        canvas.drawRect(spine + h * 0.06f, plateTop, w - h * 0.06f, plateBottom, paint)
+        paint.color = Color.WHITE
+        canvas.drawRect(spine + h * 0.06f, plateTop, spine + h * 0.06f + h * 0.02f, plateBottom, paint)
+        textPaint.color = Color.WHITE
+        canvas.drawText(title, spine + h * 0.11f, plateTop + textPaint.textSize + h * 0.01f, textPaint)
+
+        // Outer border.
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1f, h * 0.012f)
+        paint.color = 0xCCFFFFFF.toInt()
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.style = Paint.Style.FILL
+    }
+
+    private fun drawCoverBitmap(canvas: Canvas, bitmap: Bitmap, w: Float, h: Float) {
+        val radius = h * 0.045f
+        val rounded = Path().apply {
+            addRoundRect(RectF(0f, 0f, w, h), radius, radius, Path.Direction.CW)
+        }
+
+        // Center-crop the image into the square tile, like the reference box art.
+        val scale = max(w / bitmap.width.toFloat(), h / bitmap.height.toFloat())
+        val drawWidth = bitmap.width * scale
+        val drawHeight = bitmap.height * scale
+        val dst = RectF((w - drawWidth) / 2f, (h - drawHeight) / 2f, (w + drawWidth) / 2f, (h + drawHeight) / 2f)
+
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.isFilterBitmap = true
+        canvas.save()
+        canvas.clipPath(rounded)
+        canvas.drawBitmap(bitmap, null, dst, paint)
+        canvas.restore()
+        paint.isFilterBitmap = false
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1f, h * 0.012f)
+        paint.color = 0x99FFFFFF.toInt()
+        canvas.drawPath(rounded, paint)
+        paint.style = Paint.Style.FILL
+    }
+}

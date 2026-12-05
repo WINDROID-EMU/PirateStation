@@ -82,13 +82,29 @@ object NativeLib {
         memcard2Type: Int
     )
     external fun nativeScanGames(dirs: Array<String>, invalidateCache: Boolean): Array<String>
+    external fun nativeGetCoversDir(): String
+    external fun nativeDownloadCovers(urls: Array<String>, useSerial: Boolean): String
     external fun nativeApplyTextureSettings(
         enableReplacements: Boolean,
         enableVramWriteReplacements: Boolean,
         preloadTextures: Boolean,
         dumpTextures: Boolean,
         dumpVramWrites: Boolean,
+        enableTextureCache: Boolean,
         texturesDir: String
     )
     external fun nativeGetTexturesDir(): String
+
+    external fun nativeApplyAchievementSettings(
+        enabled: Boolean,
+        hardcoreMode: Boolean,
+        notifications: Boolean,
+        leaderboardNotifications: Boolean,
+        soundEffects: Boolean
+    )
+    external fun nativeAchievementsLogin(username: String, password: String)
+    external fun nativeAchievementsLogout()
+    external fun nativeGetAchievementsState(): Array<String>
+    external fun nativeGetAchievementsList(): Array<String>
+    external fun nativePollAchievementNotifications(): Array<String>
 }

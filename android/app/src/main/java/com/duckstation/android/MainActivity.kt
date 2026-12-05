@@ -5,40 +5,46 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
-import android.text.Editable
-import android.text.TextUtils
-import android.text.TextWatcher
 import android.view.Gravity
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.BaseAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.GridView
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 
+/**
+ * PS3 XMB frontend: horizontal categories, vertical item column, animated waves, PS1 black-label covers,
+ * translucent game backdrop and the selected title card.
+ */
 class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_PICK_FOLDER = 2001
         private const val REQUEST_OPEN_FILE = 2002
-        private const val KEY_GRID_MODE = "grid_mode"
+        private const val CATEGORY_GAMES = 0
+        private const val CATEGORY_SYSTEM = 1
+        private const val CATEGORY_ACHIEVEMENTS = 2
+        private const val CATEGORY_SETTINGS = 3
+
+        /** Default cover source: the psx-covers collection, one PNG per game serial. */
+        private const val DEFAULT_COVER_URLS =
+            "https://raw.githubusercontent.com/xlenore/psx-covers/main/covers/3d/\${serial}.png"
     }
 
     data class GameEntry(
@@ -46,269 +52,412 @@ class MainActivity : Activity() {
         val serial: String,
         val region: String,
         val path: String,
-        val fileSizeBytes: Long
+        val fileSizeBytes: Long,
+        val coverPath: String? = null
     )
 
-    private lateinit var searchInput: EditText
-    private lateinit var statusLabel: TextView
-    private lateinit var gameGridView: GridView
-    private lateinit var viewToggleBtn: TextView
-    private lateinit var drawerOverlay: FrameLayout
-    private lateinit var drawerScrim: View
-    private lateinit var drawerPanel: LinearLayout
-    private lateinit var storageStatusMenuLabel: TextView
+    private lateinit var categoryBar: XmbCategoryBar
+    private lateinit var itemList: XmbItemList
+    private lateinit var statusLine: TextView
 
     private val allGames = mutableListOf<GameEntry>()
-    private val filteredGames = mutableListOf<GameEntry>()
-    private lateinit var adapter: GameLibraryAdapter
-    private var isGridMode: Boolean = true
+    private var autoCoverFetchStarted = false
+    private var currentCategory: Int = CATEGORY_GAMES
+    private val categorySelection = IntArray(4)
+    private val categoryItems = mutableListOf<MutableList<XmbItem>>()
+
+    private val categoryLabels = listOf("Jogos", "Sistema", "Conquistas", "Ajustes")
+    // XMB menu icons from the reference theme (free floating white line art).
+    private val categoryIcons = listOf(Xmb.ICON_GAMES, Xmb.ICON_SYSTEM, Xmb.ICON_ACHIEVEMENTS, Xmb.ICON_UI)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
-        isGridMode = PrefsHelper.prefs(this).getBoolean(KEY_GRID_MODE, true)
 
-        val rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#121418"))
-        }
+        repeat(categoryLabels.size) { categoryItems.add(mutableListOf()) }
 
-        val mainColumn = LinearLayout(this).apply {
+        val root = FrameLayout(this)
+        root.addView(XmbWaveBackground(this), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        // Top App Bar (#1E222A, 56dp)
-        val appBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#1E222A"))
-            setPadding(dp(12), 0, dp(12), 0)
-            elevation = dp(4).toFloat()
-        }
+        content.addView(buildStatusBar(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        content.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.055f))
 
-        val hamburgerBtn = appBarIconButton("☰") { openDrawer() }
-        val appTitle = TextView(this).apply {
-            text = "DuckStation"
-            textSize = 20f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), 0, 0, 0)
-        }
-        viewToggleBtn = appBarIconButton(if (isGridMode) "▤" else "⊞") { toggleViewMode() }
-        val rescanBtn = appBarIconButton("↻") { scanGames(invalidateCache = true) }
-        val settingsBtn = appBarIconButton("⚙") {
-            startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-        }
-
-        appBar.addView(hamburgerBtn)
-        appBar.addView(appTitle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        appBar.addView(viewToggleBtn)
-        appBar.addView(rescanBtn)
-        appBar.addView(settingsBtn)
-
-        mainColumn.addView(appBar, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)))
-
-        // Content body
-        val contentArea = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-
-        // Rounded Search Bar (#1E222A)
-        searchInput = EditText(this).apply {
-            hint = "Search games by title or serial..."
-            setHintTextColor(Color.parseColor("#7D8590"))
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            background = roundedRect("#1E222A", 10f)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            isSingleLine = true
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    applyFilter(s?.toString().orEmpty())
-                }
-                override fun afterTextChanged(s: Editable?) {}
-            })
-        }
-        contentArea.addView(searchInput, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            bottomMargin = dp(10)
-        })
-
-        statusLabel = TextView(this).apply {
-            text = "Add a game folder or tap Open File"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(dp(4), 0, dp(4), dp(10))
-        }
-        contentArea.addView(statusLabel)
-
-        adapter = GameLibraryAdapter()
-        gameGridView = GridView(this).apply {
-            this.adapter = this@MainActivity.adapter
-            numColumns = if (isGridMode) 2 else 1
-            horizontalSpacing = dp(10)
-            verticalSpacing = dp(10)
-            stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            setOnItemClickListener { _, _, position, _ ->
-                val game = filteredGames.getOrNull(position) ?: return@setOnItemClickListener
-                launchGame(game.path)
+        categoryBar = XmbCategoryBar(this).apply {
+            setCategories(categoryLabels, categoryIcons)
+            onCategorySelected = { index ->
+                XmbSound.systemBrowse(this@MainActivity)
+                selectCategory(index)
             }
         }
-        contentArea.addView(gameGridView, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        mainColumn.addView(contentArea, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        content.addView(categoryBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        rootFrame.addView(mainColumn, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(buildNavigationDrawer(), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        content.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.02f))
 
-        setContentView(rootFrame)
+        itemList = XmbItemList(this).apply {
+            setPadding(dp(18), 0, dp(10), 0)
+            onItemActivated = { index ->
+                XmbSound.select(this@MainActivity)
+                categoryItems.getOrNull(currentCategory)?.getOrNull(index)?.action?.invoke()
+            }
+            onSelectionChanged = { index ->
+                XmbSound.scroll(this@MainActivity)
+                categorySelection[currentCategory] = index
+            }
+        }
+        content.addView(itemList, LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.78f))
 
+        content.addView(buildLegend(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        root.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        setContentView(root)
+
+        refreshStatusLine()
         checkStoragePermission()
         scanGames(invalidateCache = false)
     }
 
     override fun onResume() {
         super.onResume()
+        // The window is ready here, so the system bars can be hidden safely.
+        hideXmbSystemUi()
+        // The native host is shut down when a game is closed, and the game list scan needs it.
+        NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
-        updateStorageStatusLabel()
+        refreshStatusLine()
         scanGames(invalidateCache = false)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (drawerOverlay.visibility == View.VISIBLE) {
-            closeDrawer()
+        if (currentCategory != CATEGORY_GAMES) {
+            XmbSound.back(this)
+            categoryBar.select(CATEGORY_GAMES, notify = false)
+            selectCategory(CATEGORY_GAMES)
         } else {
             super.onBackPressed()
         }
     }
 
-    private fun buildNavigationDrawer(): FrameLayout {
-        drawerOverlay = FrameLayout(this).apply {
-            visibility = View.GONE
+    /** PS3-style full screen: lays the XMB out behind the bars and hides them (no black strip). */
+    @Suppress("DEPRECATION")
+    private fun hideXmbSystemUi() {
+        window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+
+        // Draw into the camera cutout too, otherwise MIUI keeps a black strip there.
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
 
-        drawerScrim = View(this).apply {
-            setBackgroundColor(Color.argb(150, 0, 0, 0))
-            setOnClickListener { closeDrawer() }
+        window.insetsController?.let { controller ->
+            controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        drawerOverlay.addView(drawerScrim, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+    }
 
-        drawerPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#181B22"))
-            elevation = dp(12).toFloat()
-            isClickable = true
-        }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus)
+            hideXmbSystemUi()
+    }
 
-        // Drawer Header
-        val header = LinearLayout(this).apply {
+    // ---------------------------------------------------------------------------------------------
+    // XMB shell
+    // ---------------------------------------------------------------------------------------------
+
+    private fun buildStatusBar(): LinearLayout {
+        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#1E222A"))
-            setPadding(dp(20), dp(28), dp(20), dp(20))
-        }
-        val iconView = ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-        }
-        val headerTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), 0, 0, 0)
-        }
-        headerTextCol.addView(TextView(this).apply {
-            text = "DuckStation"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        headerTextCol.addView(TextView(this).apply {
-            text = "PlayStation Emulator (arm64-v8a)"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-        })
-        header.addView(iconView, LinearLayout.LayoutParams(dp(44), dp(44)))
-        header.addView(headerTextCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        drawerPanel.addView(header)
-
-        // Drawer Items
-        val itemsScroll = ScrollView(this)
-        val itemsCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, dp(16))
+            setPadding(dp(18), dp(16), dp(16), 0)
         }
 
-        itemsCol.addView(drawerMenuItem("📁  Add Game Folder") {
-            closeDrawer()
-            pickGameFolder()
-        })
-        itemsCol.addView(drawerMenuItem("💿  Open File...") {
-            closeDrawer()
-            openSingleFile()
-        })
-        itemsCol.addView(drawerMenuItem("▶  Start BIOS") {
-            closeDrawer()
-            bootBios()
-        })
-        itemsCol.addView(drawerMenuItem("↻  Rescan All Games") {
-            closeDrawer()
-            scanGames(invalidateCache = true)
-        })
-        itemsCol.addView(drawerMenuItem("⚙  Settings") {
-            closeDrawer()
-            startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-        })
+        row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
-        storageStatusMenuLabel = drawerMenuItem("🔐  Manage All Files") {
-            closeDrawer()
-            openStoragePermissionSettings()
-        }
-        updateStorageStatusLabel()
-        itemsCol.addView(storageStatusMenuLabel)
+        // Clock, date and status line removed: the XMB is cleaner and the screen stays full.
+        statusLine = TextView(this)
 
-        itemsScroll.addView(itemsCol)
-        drawerPanel.addView(itemsScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-
-        drawerOverlay.addView(
-            drawerPanel,
-            FrameLayout.LayoutParams(dp(290), MATCH_PARENT, Gravity.START)
-        )
-        return drawerOverlay
+        return row
     }
 
-    private fun drawerMenuItem(label: String, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            setPadding(dp(20), dp(16), dp(20), dp(16))
-            setOnClickListener { onClick() }
+    private fun buildLegend(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(14))
         }
+        row.addView(Xmb.legendItem(this, Xmb.BUTTON_B, null, "Confirmar"))
+        row.addView(Xmb.legendItem(this, null, "◀▶", "Categoria"))
+        row.addView(Xmb.legendItem(this, null, "▲▼", "Itens"))
+        return row
     }
 
-    private fun openDrawer() {
-        updateStorageStatusLabel()
-        drawerOverlay.visibility = View.VISIBLE
+    // ---------------------------------------------------------------------------------------------
+    // Content
+    // ---------------------------------------------------------------------------------------------
+
+    private fun selectCategory(index: Int) {
+        currentCategory = index.coerceIn(0, categoryLabels.size - 1)
+        rebuildItems()
     }
 
-    private fun closeDrawer() {
-        drawerOverlay.visibility = View.GONE
+    private fun rebuildItems() {
+        categoryItems[currentCategory] = buildCategoryItems(currentCategory)
+        val items = categoryItems[currentCategory]
+        itemList.setItems(items, categorySelection[currentCategory])
+        categorySelection[currentCategory] = itemList.selectedIndex
     }
 
-    private fun toggleViewMode() {
-        isGridMode = !isGridMode
-        PrefsHelper.prefs(this).edit().putBoolean(KEY_GRID_MODE, isGridMode).apply()
-        gameGridView.numColumns = if (isGridMode) 2 else 1
-        viewToggleBtn.text = if (isGridMode) "▤" else "⊞"
-        adapter.notifyDataSetChanged()
+    private fun buildCategoryItems(category: Int): MutableList<XmbItem> {
+        val items = mutableListOf<XmbItem>()
+        when (category) {
+            CATEGORY_GAMES -> {
+                for (game in allGames) {
+                    val sizeMb = game.fileSizeBytes / (1024.0 * 1024.0)
+                    val (color1, color2) = Xmb.coverColorsFor(game.title)
+                    items.add(
+                        XmbItem(
+                            title = game.title,
+                            subtitle = String.format(Locale.US, "%s • %s • %.1f MB", game.serial, game.region, sizeMb),
+                            badge = "PS1",
+                            cover = Ps1CoverData(game.title, game.serial, game.region, color1, color2),
+                            coverPath = game.coverPath
+                        ) { launchGame(game.path) }
+                    )
+                }
+
+                if (items.isEmpty()) {
+                    items.add(
+                        XmbItem(
+                            title = "Nenhum jogo encontrado",
+                            subtitle = "Adicione uma pasta em Sistema > Adicionar Pasta de Jogos",
+                            badge = "EMPTY",
+                            badgeColor = Color.WHITE,
+                            iconAsset = Xmb.ICON_GAME
+                        ) {
+                            Toast.makeText(this, "Use Sistema > Adicionar Pasta de Jogos", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            }
+
+            CATEGORY_SYSTEM -> {
+                items.add(XmbItem("Iniciar BIOS PlayStation", "Inicia sem disco (gerenciador de memory card e CD)",
+                    "BIOS", Xmb.PS1_CROSS, iconAsset = Xmb.ICON_SYSTEM) { bootBios() })
+                items.add(XmbItem("Abrir Arquivo de Jogo...", "Abrir uma imagem .bin/.cue/.chd/.iso/.pbp avulsa",
+                    "OPEN", Xmb.PS1_TRIANGLE, iconAsset = Xmb.ICON_GAME) { openSingleFile() })
+                items.add(XmbItem("Adicionar Pasta de Jogos", "Escolher um diretório com imagens de PS1",
+                    "DIR", Color.WHITE, iconAsset = Xmb.ICON_FOLDER) { pickGameFolder() })
+                items.add(XmbItem("Reescanear Biblioteca", "Atualizar a lista dos diretórios configurados",
+                    "SCAN", Xmb.PS1_SQUARE, iconAsset = Xmb.ICON_UPDATES) { scanGames(invalidateCache = true) })
+                items.add(XmbItem("Baixar Capas dos Jogos",
+                    "Baixa as capas para a pasta covers usando modelos de URL",
+                    "ART", Xmb.ACCENT, iconAsset = Xmb.ICON_SCRAPER) { showCoverDownloadDialog() })
+                items.add(XmbItem(
+                    "Gerenciar Acesso a Arquivos",
+                    if (Environment.isExternalStorageManager()) "Concedido — pastas externas podem ser lidas" else
+                        "Necessário — conceder acesso a todos os arquivos",
+                    "PERM", Xmb.PS1_CIRCLE, iconAsset = Xmb.ICON_ADVANCED
+                ) { openStoragePermissionSettings() })
+            }
+
+            CATEGORY_ACHIEVEMENTS -> {
+                items.add(XmbItem("Conta RetroAchievements", achievementsStatusText(), "RA", Xmb.PS1_YELLOW,
+                    iconAsset = Xmb.ICON_ACHIEVEMENTS) {
+                    showAchievementsStatusDialog()
+                })
+                items.add(XmbItem("Abrir Ajustes de Conquistas", "Login, hardcore e notificações",
+                    "SET", Color.WHITE, iconAsset = Xmb.ICON_UI) { openSettings() })
+                items.add(XmbItem("Atualizar Status da Conta", "Recarregar dados do RetroAchievements",
+                    "↻", Xmb.ACCENT, iconAsset = Xmb.ICON_UPDATES) {
+                    refreshStatusLine()
+                    rebuildItems()
+                    Toast.makeText(this, achievementsStatusText(), Toast.LENGTH_SHORT).show()
+                })
+            }
+
+            else -> {
+                items.add(XmbItem("Abrir Configurações", "Todas as opções do emulador na interface XMB",
+                    "SET", Xmb.PS1_CROSS, iconAsset = Xmb.ICON_UI) { openSettings() })
+                items.add(XmbItem("Sobre", "DuckStation XMB • emulador de PlayStation 1",
+                    "INFO", Color.WHITE, iconAsset = Xmb.ICON_GAMES) {
+                    AlertDialog.Builder(this)
+                        .setTitle("DuckStation XMB")
+                        .setMessage("Interface XrossMediaBar portada do layout de referência.\n" +
+                            "Todas as configurações do emulador estão em Ajustes > Configurações.")
+                        .setPositiveButton("OK", null)
+                        .show()
+                })
+            }
+        }
+        return items
     }
 
-    private fun updateStorageStatusLabel() {
-        if (!::storageStatusMenuLabel.isInitialized)
+    /** Downloads covers for games which have none yet, then rescans so the rows show them. */
+    private fun fetchMissingCovers(games: List<GameEntry>) {
+        if (autoCoverFetchStarted || games.isEmpty() || games.none { it.coverPath == null })
             return
-        val status = if (Environment.isExternalStorageManager()) "Granted" else "Required"
-        storageStatusMenuLabel.text = "🔐  Manage All Files ($status)"
+        autoCoverFetchStarted = true
+
+        val prefs = PrefsHelper.prefs(this)
+        val stored = prefs.getString(PrefsHelper.KEY_COVER_URLS, "") ?: ""
+        val templates = stored.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { listOf(DEFAULT_COVER_URLS) }
+        val useSerial = prefs.getBoolean(PrefsHelper.KEY_COVER_URLS_SERIAL, true)
+
+        Thread {
+            val result = try {
+                NativeLib.nativeDownloadCovers(templates.toTypedArray(), useSerial)
+            } catch (e: Throwable) {
+                "err\t${'$'}{e.javaClass.simpleName}: ${'$'}{e.message}"
+            }
+            if (!result.startsWith("ok") || result.substringAfter('\t', "0") == "0")
+                return@Thread
+            runOnUiThread {
+                if (!isFinishing)
+                    scanGames(invalidateCache = false)
+            }
+        }.start()
     }
+
+    private fun showCoverDownloadDialog() {
+        val prefs = PrefsHelper.prefs(this)
+        val coversDir = XmbCovers.directory(this)
+        val urlsInput = EditText(this).apply {
+            val saved = prefs.getString(PrefsHelper.KEY_COVER_URLS, "") ?: ""
+            setText(saved.ifBlank { DEFAULT_COVER_URLS })
+            hint = "https://exemplo.com/capas/\${serial}.png"
+            minLines = 3
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+        }
+        val serialNames = CheckBox(this).apply {
+            text = "Salvar com o serial no nome do arquivo"
+            isChecked = prefs.getBoolean(PrefsHelper.KEY_COVER_URLS_SERIAL, true)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(TextView(this@MainActivity).apply {
+                text = "Um modelo de URL por linha. Variáveis: \${title}, \${filetitle}, \${serial}."
+                textSize = 12f
+            })
+            addView(urlsInput)
+            addView(serialNames)
+            addView(TextView(this@MainActivity).apply {
+                text = "Pasta de capas: ${coversDir.absolutePath}"
+                textSize = 11f
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Baixar Capas")
+            .setView(container)
+            .setPositiveButton("Baixar") { _, _ ->
+                val text = urlsInput.text.toString()
+                val urls = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                prefs.edit()
+                    .putString(PrefsHelper.KEY_COVER_URLS, text)
+                    .putBoolean(PrefsHelper.KEY_COVER_URLS_SERIAL, serialNames.isChecked)
+                    .apply()
+                if (urls.isEmpty()) {
+                    Toast.makeText(this, "Informe ao menos uma URL", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                downloadCovers(urls.toTypedArray(), serialNames.isChecked)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun downloadCovers(urls: Array<String>, useSerial: Boolean) {
+        Toast.makeText(this, "Baixando capas...", Toast.LENGTH_SHORT).show()
+        Thread {
+            val result = NativeLib.nativeDownloadCovers(urls, useSerial)
+            val ok = result.startsWith("ok")
+            val detail = result.substringAfter('\t', "")
+            runOnUiThread {
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "Capas salvas: $detail" else "Falha ao baixar: $detail",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (ok && detail != "0")
+                    scanGames(invalidateCache = false)
+            }
+        }.start()
+    }
+
+    private fun refreshStatusLine() {
+        val prefs = PrefsHelper.prefs(this)
+        val pgxp = if (prefs.getBoolean(PrefsHelper.KEY_PGXP, false)) "ON" else "OFF"
+        val resolution = "${prefs.getInt(PrefsHelper.KEY_RES_SCALE, 1)}x"
+        val audio = if (prefs.getBoolean(PrefsHelper.KEY_AUDIO_MUTED, false)) "MUTE" else "OK"
+        statusLine.text = "PGXP: $pgxp • RES: $resolution • RA: ${achievementsShortStatus()} • AUDIO: $audio"
+    }
+
+    private fun achievementsShortStatus(): String {
+        return try {
+            val state = NativeLib.nativeGetAchievementsState()
+            when {
+                state.size < 15 -> "OFF"
+                state[2] == "1" -> "ON (${state[3]})"
+                state[12] == "1" -> "LOGIN..."
+                else -> "OFF"
+            }
+        } catch (e: Throwable) {
+            "OFF"
+        }
+    }
+
+    private fun achievementsStatusText(): String {
+        val prefs = PrefsHelper.prefs(this)
+        if (!prefs.getBoolean(PrefsHelper.KEY_ACHIEVEMENTS_ENABLED, false))
+            return "RetroAchievements desativado"
+        return try {
+            val state = NativeLib.nativeGetAchievementsState()
+            when {
+                state.size < 15 -> "Indisponível"
+                state[2] == "1" -> "Conectado como ${state[3]} — ${state[4]} pontos"
+                state[12] == "1" -> "Entrando no RetroAchievements..."
+                state[14] == "1" -> "Credenciais salvas — abra os Ajustes para entrar"
+                else -> "Não conectado"
+            }
+        } catch (e: Throwable) {
+            "Indisponível"
+        }
+    }
+
+    private fun showAchievementsStatusDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("RetroAchievements")
+            .setMessage(achievementsStatusText())
+            .setPositiveButton("Abrir Ajustes") { _, _ -> openSettings() }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun openSettings() {
+        startActivity(Intent(this, SettingsActivity::class.java))
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // System actions
+    // ---------------------------------------------------------------------------------------------
 
     private fun openStoragePermissionSettings() {
         val intent = Intent(
@@ -321,10 +470,10 @@ class MainActivity : Activity() {
     private fun checkStoragePermission() {
         if (!Environment.isExternalStorageManager()) {
             AlertDialog.Builder(this)
-                .setTitle("Storage Access Required")
-                .setMessage("Grant All Files Access so DuckStation can scan your PS1 game folders directly.")
-                .setPositiveButton("Grant") { _, _ -> openStoragePermissionSettings() }
-                .setNegativeButton("Later", null)
+                .setTitle("Acesso ao Armazenamento")
+                .setMessage("Conceda acesso a todos os arquivos para o DuckStation ler suas pastas de jogos de PS1.")
+                .setPositiveButton("Conceder") { _, _ -> openStoragePermissionSettings() }
+                .setNegativeButton("Depois", null)
                 .show()
         }
     }
@@ -349,6 +498,7 @@ class MainActivity : Activity() {
     }
 
     private fun launchGame(path: String) {
+        XmbSound.launch(this)
         val intent = Intent(this, EmulationActivity::class.java).apply {
             putExtra(EmulationActivity.EXTRA_GAME_PATH, path)
             putExtra(EmulationActivity.EXTRA_BOOT_BIOS, false)
@@ -370,10 +520,10 @@ class MainActivity : Activity() {
                     val dirs = PrefsHelper.getGameDirs(this)
                     dirs.add(resolved)
                     PrefsHelper.setGameDirs(this, dirs)
-                    Toast.makeText(this, "Added folder: $resolved", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Pasta adicionada: $resolved", Toast.LENGTH_SHORT).show()
                     scanGames(invalidateCache = true)
                 } else {
-                    Toast.makeText(this, "Could not resolve folder path", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Não foi possível resolver o caminho da pasta", Toast.LENGTH_LONG).show()
                 }
             }
 
@@ -381,14 +531,14 @@ class MainActivity : Activity() {
                 val fileName = queryDisplayName(uri) ?: "game.bin"
                 val gamesDir = File(filesDir, "games").apply { mkdirs() }
                 val dest = File(gamesDir, fileName)
-                Toast.makeText(this, "Opening $fileName...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Abrindo $fileName...", Toast.LENGTH_SHORT).show()
                 Thread {
                     val ok = copyUriToFile(uri, dest)
                     runOnUiThread {
                         if (ok) {
                             launchGame(dest.absolutePath)
                         } else {
-                            Toast.makeText(this, "Failed to open file", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "Falha ao abrir o arquivo", Toast.LENGTH_LONG).show()
                         }
                     }
                 }.start()
@@ -400,12 +550,10 @@ class MainActivity : Activity() {
         val dirs = PrefsHelper.getGameDirs(this)
         if (dirs.isEmpty()) {
             allGames.clear()
-            applyFilter(searchInput.text?.toString().orEmpty())
-            statusLabel.text = "No game folders configured. Open drawer (☰) to add a folder."
+            rebuildItems()
             return
         }
 
-        statusLabel.text = "Scanning ${dirs.size} folder(s)..."
         val dirArray = dirs.toTypedArray()
         Thread {
             val rawEntries = NativeLib.nativeScanGames(dirArray, invalidateCache)
@@ -417,7 +565,8 @@ class MainActivity : Activity() {
                         serial = parts[1].ifEmpty { "UNKNOWN" },
                         region = parts[2].ifEmpty { "Other" },
                         path = parts[3],
-                        fileSizeBytes = parts[4].toLongOrNull() ?: 0L
+                        fileSizeBytes = parts[4].toLongOrNull() ?: 0L,
+                        coverPath = parts.getOrNull(5)?.takeIf { it.isNotEmpty() }
                     )
                 } else {
                     null
@@ -427,25 +576,10 @@ class MainActivity : Activity() {
             runOnUiThread {
                 allGames.clear()
                 allGames.addAll(parsed)
-                applyFilter(searchInput.text?.toString().orEmpty())
-                statusLabel.text = "${allGames.size} game(s) found"
+                rebuildItems()
+                fetchMissingCovers(parsed)
             }
         }.start()
-    }
-
-    private fun applyFilter(query: String) {
-        val q = query.trim().lowercase(Locale.ROOT)
-        filteredGames.clear()
-        if (q.isEmpty()) {
-            filteredGames.addAll(allGames)
-        } else {
-            for (g in allGames) {
-                if (g.title.lowercase(Locale.ROOT).contains(q) || g.serial.lowercase(Locale.ROOT).contains(q)) {
-                    filteredGames.add(g)
-                }
-            }
-        }
-        adapter.notifyDataSetChanged()
     }
 
     private fun resolveTreeUriToPath(treeUri: Uri): String? {
@@ -482,101 +616,5 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun appBarIconButton(symbol: String, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = symbol
-            textSize = 20f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun roundedRect(colorHex: String, radiusDp: Float): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radiusDp.toInt()).toFloat()
-            setColor(Color.parseColor(colorHex))
-        }
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    private inner class GameLibraryAdapter : BaseAdapter() {
-        override fun getCount(): Int = filteredGames.size
-        override fun getItem(position: Int): GameEntry = filteredGames[position]
-        override fun getItemId(position: Int): Long = position.toLong()
-
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val card = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                background = roundedRect("#1E222A", 12f)
-                setPadding(dp(14), dp(14), dp(14), dp(14))
-
-                val badgeRow = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, 0, 0, dp(8))
-                }
-                val regionBadge = TextView(this@MainActivity).apply {
-                    id = 1001
-                    textSize = 10f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.WHITE)
-                    setPadding(dp(8), dp(3), dp(8), dp(3))
-                }
-                val serialTv = TextView(this@MainActivity).apply {
-                    id = 1002
-                    textSize = 11f
-                    setTextColor(Color.parseColor("#8B949E"))
-                    setPadding(dp(8), 0, 0, 0)
-                }
-                badgeRow.addView(regionBadge)
-                badgeRow.addView(serialTv)
-
-                val titleTv = TextView(this@MainActivity).apply {
-                    id = 1003
-                    textSize = 15f
-                    setTextColor(Color.WHITE)
-                    typeface = Typeface.DEFAULT_BOLD
-                    maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-                val sizeTv = TextView(this@MainActivity).apply {
-                    id = 1004
-                    textSize = 12f
-                    setTextColor(Color.parseColor("#9AA4B2"))
-                    setPadding(0, dp(6), 0, 0)
-                }
-
-                addView(badgeRow)
-                addView(titleTv)
-                addView(sizeTv)
-            }
-
-            val entry = filteredGames[position]
-            val sizeMb = entry.fileSizeBytes / (1024.0 * 1024.0)
-            val (badgeLabel, badgeColor) = regionBadgeInfo(entry.region)
-
-            val badgeView = card.findViewById<TextView>(1001)
-            badgeView.text = badgeLabel
-            badgeView.background = roundedRect(badgeColor, 6f)
-
-            card.findViewById<TextView>(1002).text = entry.serial
-            card.findViewById<TextView>(1003).text = entry.title
-            card.findViewById<TextView>(1004).text = String.format(Locale.US, "%.1f MB", sizeMb)
-            return card
-        }
-
-        private fun regionBadgeInfo(region: String): Pair<String, String> {
-            val upper = region.uppercase(Locale.ROOT)
-            return when {
-                upper.contains("NTSC-U") || upper.contains("USA") || upper.contains("NTSC_U") -> "NTSC-U" to "#1F6FEB"
-                upper.contains("PAL") || upper.contains("EUROPE") -> "PAL" to "#238636"
-                upper.contains("NTSC-J") || upper.contains("JAPAN") || upper.contains("NTSC_J") -> "NTSC-J" to "#DA3633"
-                else -> "UNK" to "#484F58"
-            }
-        }
-    }
+    private fun dp(value: Int): Int = Xmb.dp(this, value.toFloat())
 }

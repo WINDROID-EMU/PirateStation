@@ -4,6 +4,7 @@
 #include "android_host.h"
 
 #include "core/achievements.h"
+#include "core/achievements_private.h"
 #include "core/analog_controller.h"
 #include "core/bus.h"
 #include "core/controller.h"
@@ -47,10 +48,13 @@
 #include <android/log.h>
 #include <android/native_window.h>
 
+#include <rc_client.h>
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -66,6 +70,69 @@ namespace AndroidHost {
 namespace {
 
 constexpr const char* LOG_TAG = "DuckStation";
+
+std::string JsonEscape(std::string_view str)
+{
+  std::string out;
+  out.reserve(str.size() + 8);
+  for (const char c : str)
+  {
+    switch (c)
+    {
+      case '"':
+        out.append("\\\"");
+        break;
+      case '\\':
+        out.append("\\\\");
+        break;
+      case '\b':
+        out.append("\\b");
+        break;
+      case '\f':
+        out.append("\\f");
+        break;
+      case '\n':
+        out.append("\\n");
+        break;
+      case '\r':
+        out.append("\\r");
+        break;
+      case '\t':
+        out.append("\\t");
+        break;
+      default:
+      {
+        if (static_cast<unsigned char>(c) < 0x20)
+        {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(c)));
+          out.append(buf);
+        }
+        else
+        {
+          out.push_back(c);
+        }
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+std::string AchievementNotificationToJSON(std::string_view title, std::string_view message,
+                                          std::string_view badge_url)
+{
+  std::string json;
+  json.reserve(title.size() + message.size() + badge_url.size() + 64);
+  json.append("{\"title\":\"");
+  json.append(JsonEscape(title));
+  json.append("\",\"message\":\"");
+  json.append(JsonEscape(message));
+  json.append("\",\"badge_url\":\"");
+  json.append(JsonEscape(badge_url));
+  json.append("\"}");
+  return json;
+}
 
 struct State
 {
@@ -107,10 +174,33 @@ struct State
   bool preload_textures = false;
   bool dump_textures = false;
   bool dump_vram_writes = false;
+  bool enable_texture_cache = true;
   std::string textures_dir;
+
+  // RetroAchievements. The settings values are mirrored here so the UI can read them before core initialization.
+  std::mutex achievements_mutex;
+  bool achievements_enabled = false;
+  bool achievements_hardcore_mode = false;
+  bool achievements_notifications = true;
+  bool achievements_leaderboard_notifications = true;
+  bool achievements_sound_effects = true;
+  bool achievements_login_in_progress = false;
+  std::string achievements_login_error;
+
+  // Notifications can be queued from the core thread while holding the achievements lock, so keep a separate mutex.
+  std::mutex achievement_notifications_mutex;
+  std::vector<std::string> achievement_notifications;
 };
 
 State s_state;
+
+void QueueAchievementNotification(std::string_view title, std::string_view message, std::string_view badge_url)
+{
+  std::lock_guard lock(s_state.achievement_notifications_mutex);
+  if (s_state.achievement_notifications.size() >= 64)
+    s_state.achievement_notifications.erase(s_state.achievement_notifications.begin());
+  s_state.achievement_notifications.push_back(AchievementNotificationToJSON(title, message, badge_url));
+}
 
 void CoreThreadMain()
 {
@@ -134,6 +224,9 @@ void CoreThreadMain()
       System::Execute();
       continue;
     }
+
+    // Keep HTTP requests (RetroAchievements login/game data) and achievements state ticking while the UI is idle.
+    Core::IdleUpdate();
 
     if (!VideoThread::IsUsingThread() && VideoThread::IsRunningIdle())
     {
@@ -695,6 +788,9 @@ std::vector<std::string> ScanGameDirectories(const std::vector<std::string>& dir
     formatted.append(entry.path);
     formatted.push_back('\t');
     formatted.append(std::to_string(entry.file_size));
+    formatted.push_back('\t');
+    formatted.append(GameList::GetCoverImagePath(entry.path, entry.serial, entry.GetSaveTitle(),
+                                                 entry.has_custom_title));
     results.push_back(std::move(formatted));
   }
 
@@ -702,7 +798,8 @@ std::vector<std::string> ScanGameDirectories(const std::vector<std::string>& dir
 }
 
 void ApplyTextureSettings(bool enable_replacements, bool enable_vram_write_replacements, bool preload_textures,
-                          bool dump_textures, bool dump_vram_writes, const std::string& textures_dir)
+                          bool dump_textures, bool dump_vram_writes, bool enable_texture_cache,
+                          const std::string& textures_dir)
 {
   s_state.enable_texture_replacements = enable_replacements;
   s_state.enable_vram_write_replacements = enable_vram_write_replacements;
@@ -712,9 +809,17 @@ void ApplyTextureSettings(bool enable_replacements, bool enable_vram_write_repla
   if (!textures_dir.empty())
     s_state.textures_dir = textures_dir;
 
+  // Texture dumping and (VRAM write) replacements require the hardware texture cache. Without it, dumping silently does
+  // nothing, so enable it automatically whenever one of those features is requested.
+  const bool texture_features_enabled =
+    (enable_replacements || enable_vram_write_replacements || preload_textures || dump_textures || dump_vram_writes);
+  const bool texture_cache_enabled = enable_texture_cache || texture_features_enabled;
+  s_state.enable_texture_cache = texture_cache_enabled;
+
   if (!s_state.initialized.load(std::memory_order_acquire))
     return;
 
+  Core::SetBaseBoolSettingValue(Settings::GPU_SECTION_NAME, "EnableTextureCache", texture_cache_enabled);
   Core::SetBaseBoolSettingValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "EnableTextureReplacements",
                                 enable_replacements);
   Core::SetBaseBoolSettingValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "EnableVRAMWriteReplacements",
@@ -741,6 +846,229 @@ std::string GetTexturesDir()
   if (!s_state.textures_dir.empty())
     return s_state.textures_dir;
   return EmuFolders::Textures;
+}
+
+std::string GetCoversDirectory()
+{
+  return EmuFolders::Covers;
+}
+
+std::string DownloadGameCovers(const std::vector<std::string>& url_templates, bool use_serial)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return std::string("err\tCore is not initialized");
+
+  u32 saved = 0;
+  Error error;
+  const bool result = GameList::DownloadCovers(
+    url_templates, use_serial, nullptr, &error,
+    [&saved](const GameList::Entry* /*entry*/, std::string /*save_path*/) { saved++; });
+  if (!result)
+    return std::string("err\t") + error.GetDescription();
+
+  return std::string("ok\t") + std::to_string(saved);
+}
+
+void ApplyAchievementSettings(bool enabled, bool hardcore_mode, bool notifications, bool leaderboard_notifications,
+                              bool sound_effects)
+{
+  {
+    const std::lock_guard lock(s_state.achievements_mutex);
+    s_state.achievements_enabled = enabled;
+    s_state.achievements_hardcore_mode = hardcore_mode;
+    s_state.achievements_notifications = notifications;
+    s_state.achievements_leaderboard_notifications = leaderboard_notifications;
+    s_state.achievements_sound_effects = sound_effects;
+  }
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Core::SetBaseBoolSettingValue(Settings::ACHIEVEMENTS_SECTION_NAME, "Enabled", enabled);
+  Core::SetBaseBoolSettingValue(Settings::ACHIEVEMENTS_SECTION_NAME, "ChallengeMode", hardcore_mode);
+  Core::SetBaseBoolSettingValue(Settings::ACHIEVEMENTS_SECTION_NAME, "Notifications", notifications);
+  Core::SetBaseBoolSettingValue(Settings::ACHIEVEMENTS_SECTION_NAME, "LeaderboardNotifications",
+                                leaderboard_notifications);
+  Core::SetBaseBoolSettingValue(Settings::ACHIEVEMENTS_SECTION_NAME, "SoundEffects", sound_effects);
+  Host::CommitBaseSettingChanges();
+
+  Host::RunOnCoreThread([]() {
+    // Reloads g_settings from the base layer and calls Achievements::UpdateSettings(), which creates/destroys the
+    // rc_client as needed. Safe to call even with no system running.
+    System::ApplySettings(false);
+  });
+}
+
+void AchievementsLogin(const std::string& username, const std::string& password)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+  {
+    // The UI polls this state until the request completes, so fail it instead of leaving it pending forever.
+    const std::lock_guard lock(s_state.achievements_mutex);
+    s_state.achievements_login_in_progress = false;
+    s_state.achievements_login_error = "The emulation core is not initialized. Try again.";
+    return;
+  }
+
+  {
+    const std::lock_guard lock(s_state.achievements_mutex);
+    s_state.achievements_login_in_progress = true;
+    s_state.achievements_login_error.clear();
+  }
+
+  Host::RunOnCoreThread([username, password]() {
+    Achievements::LoginAsync(username.c_str(), password.c_str(),
+                             [](bool result, std::string&& error_message, Achievements::LoginResult&& details) {
+                               {
+                                 const std::lock_guard lock(s_state.achievements_mutex);
+                                 s_state.achievements_login_in_progress = false;
+                                 s_state.achievements_login_error = result ? std::string() : std::move(error_message);
+                               }
+
+                               if (result)
+                               {
+                                 const auto settings_lock = Core::GetSettingsLock();
+                                 if (SettingsInterface* si = Core::GetBaseSettingsLayer())
+                                   Achievements::SaveLoginSettings(*si, details);
+                                 Host::CommitBaseSettingChanges();
+                               }
+                             });
+  });
+}
+
+void AchievementsLogout()
+{
+  {
+    const std::lock_guard lock(s_state.achievements_mutex);
+    s_state.achievements_login_in_progress = false;
+    s_state.achievements_login_error.clear();
+  }
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([]() { Achievements::Logout(); });
+}
+
+std::vector<std::string> GetAchievementState()
+{
+  std::vector<std::string> result(17);
+
+  bool login_in_progress;
+  std::string login_error;
+  {
+    const std::lock_guard lock(s_state.achievements_mutex);
+    login_in_progress = s_state.achievements_login_in_progress;
+    login_error = s_state.achievements_login_error;
+  }
+
+  result[0] = g_settings.achievements_enabled ? "1" : "0";
+  result[12] = login_in_progress ? "1" : "0";
+  result[13] = std::move(login_error);
+  result[14] = Achievements::HasSavedCredentials() ? "1" : "0";
+
+  const auto lock = Achievements::GetLock();
+  rc_client_t* const client = Achievements::GetClient();
+  result[1] = client ? "1" : "0";
+  if (!client)
+    return result;
+
+  if (const rc_client_user_t* const user = rc_client_get_user_info(client))
+  {
+    result[2] = "1";
+    result[3] = user->username ? user->username : "";
+    result[4] = std::to_string(user->score);
+    result[5] = std::to_string(user->score_casual);
+  }
+  else
+  {
+    result[2] = "0";
+  }
+
+  result[6] = Achievements::GetCurrentGameTitle();
+  result[7] = std::to_string(Achievements::GetGameID());
+
+  const rc_client_user_game_summary_t& summary = Achievements::GetGameSummary();
+  result[8] = std::to_string(summary.num_promoted_achievements);
+  result[9] = std::to_string(summary.num_unlocked_achievements);
+  result[10] = std::to_string(summary.points_available);
+  result[11] = std::to_string(summary.points_unlocked);
+
+  result[15] = Achievements::GetRichPresenceString();
+  result[16] = rc_client_get_hardcore_enabled(client) ? "1" : "0";
+
+  return result;
+}
+
+std::vector<std::string> GetAchievementList()
+{
+  std::vector<std::string> result;
+
+  const auto lock = Achievements::GetLock();
+  rc_client_t* const client = Achievements::GetClient();
+  if (!client)
+    return result;
+
+  rc_client_achievement_list_t* const list = rc_client_create_achievement_list(
+    client, RC_CLIENT_ACHIEVEMENT_CATEGORY_PROMOTED_AND_UNPROMOTED, RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_LOCK_STATE);
+  if (!list)
+    return result;
+
+  result.reserve(64);
+  for (u32 bucket_index = 0; bucket_index < list->num_buckets; bucket_index++)
+  {
+    const rc_client_achievement_bucket_t& bucket = list->buckets[bucket_index];
+    for (u32 achievement_index = 0; achievement_index < bucket.num_achievements; achievement_index++)
+    {
+      const rc_client_achievement_t* const achievement = bucket.achievements[achievement_index];
+      if (!achievement)
+        continue;
+
+      const bool unlocked = (achievement->state == RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED);
+      // Locked achievements use the dimmed badge variant.
+      const std::string_view badge_url = Achievements::GetAchievementBadgeURL(achievement, !unlocked);
+
+      std::string json;
+      json.reserve(256);
+      json.append("{\"id\":");
+      json.append(std::to_string(achievement->id));
+      json.append(",\"title\":\"");
+      json.append(JsonEscape(achievement->title ? achievement->title : ""));
+      json.append("\",\"description\":\"");
+      json.append(JsonEscape(achievement->description ? achievement->description : ""));
+      json.append("\",\"points\":");
+      json.append(std::to_string(achievement->points));
+      json.append(",\"unlocked\":");
+      json.append(unlocked ? "true" : "false");
+      json.append(",\"unlock_time\":");
+      json.append(std::to_string(static_cast<s64>(achievement->unlock_time)));
+      json.append(",\"measured_progress\":\"");
+      json.append(JsonEscape(achievement->measured_progress));
+      json.append("\",\"measured_percent\":");
+      json.append(std::to_string(achievement->measured_percent));
+      json.append(",\"rarity\":");
+      json.append(std::to_string(achievement->rarity));
+      json.append(",\"type\":");
+      json.append(std::to_string(static_cast<u32>(achievement->type)));
+      json.append(",\"category\":");
+      json.append(std::to_string(static_cast<u32>(achievement->category)));
+      json.append(",\"badge_url\":\"");
+      json.append(JsonEscape(badge_url));
+      json.append("\"}");
+      result.push_back(std::move(json));
+    }
+  }
+
+  rc_client_destroy_achievement_list(list);
+  return result;
+}
+
+std::vector<std::string> PollAchievementNotifications()
+{
+  const std::lock_guard lock(s_state.achievement_notifications_mutex);
+  std::vector<std::string> notifications;
+  notifications.swap(s_state.achievement_notifications);
+  return notifications;
 }
 
 } // namespace AndroidHost
@@ -1113,10 +1441,19 @@ void Host::SetMouseMode(bool relative, bool hide_cursor)
 
 void Host::OnAchievementsLoginRequested(Achievements::LoginRequestReason reason)
 {
+  AndroidHost::QueueAchievementNotification(
+    "RetroAchievements",
+    (reason == Achievements::LoginRequestReason::TokenInvalid) ?
+      "Your login token is no longer valid. Please log in again in Settings > Achievements." :
+      "Login required. Open Settings > Achievements to sign in.",
+    {});
 }
 
 void Host::OnAchievementsLoginSuccess(const char* username, u32 points, u32 casual_points, u32 unread_messages)
 {
+  // Don't surface a banner/popup on login: the state is already visible in the achievements screen.
+  INFO_LOG("RetroAchievements login successful for {} ({} points, {} casual, {} unread messages)",
+           username ? username : "", points, casual_points, unread_messages);
 }
 
 void Host::OnAchievementsActiveChanged(bool active)
@@ -1125,6 +1462,11 @@ void Host::OnAchievementsActiveChanged(bool active)
 
 void Host::OnAchievementsHardcoreModeChanged(bool enabled)
 {
+}
+
+void Host::OnAchievementsNotification(std::string_view title, std::string_view message, std::string_view badge_url)
+{
+  AndroidHost::QueueAchievementNotification(title, message, badge_url);
 }
 
 #ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION

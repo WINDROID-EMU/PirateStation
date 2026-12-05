@@ -3,12 +3,22 @@
 
 #include "android_host.h"
 
+#include "util/http_downloader.h"
+
+#include <android/log.h>
 #include <android/native_window_jni.h>
 #include <jni.h>
+
+#include <cstdlib>
+#include <mutex>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
+
+constexpr const char* LOG_TAG = "DuckStation";
 
 std::string JStringToStdString(JNIEnv* env, jstring jstr)
 {
@@ -24,6 +34,197 @@ std::string JStringToStdString(JNIEnv* env, jstring jstr)
   return result;
 }
 
+jstring StdStringToJString(JNIEnv* env, std::string_view str)
+{
+  return env->NewStringUTF(std::string(str).c_str());
+}
+
+#if defined(__ANDROID__)
+static JavaVM* s_java_vm = nullptr;
+static jclass s_http_helper_class = nullptr;
+static jmethodID s_http_request_method = nullptr;
+static std::once_flag s_http_backend_once;
+
+static void AndroidHTTPRequest(std::string_view url, std::string_view post_data,
+                               std::span<const char* const> headers, u16 timeout_seconds, s32* status_code,
+                               std::string* content_type, std::string* error_message, std::vector<u8>* data)
+{
+  *status_code = HTTPDownloader::HTTP_STATUS_ERROR;
+  content_type->clear();
+  error_message->clear();
+  data->clear();
+
+  if (!s_java_vm || !s_http_helper_class || !s_http_request_method)
+  {
+    *error_message = "Android HTTP backend is not initialized.";
+    return;
+  }
+
+  JNIEnv* env = nullptr;
+  bool attached = false;
+  const jint env_status = s_java_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+  if (env_status == JNI_EDETACHED)
+  {
+    if (s_java_vm->AttachCurrentThread(&env, nullptr) != JNI_OK)
+    {
+      *error_message = "Failed to attach HTTP worker thread to the JVM.";
+      return;
+    }
+    attached = true;
+  }
+  else if (env_status != JNI_OK)
+  {
+    *error_message = "Failed to get JNI environment on HTTP worker thread.";
+    return;
+  }
+
+  if (env->PushLocalFrame(32) != 0)
+  {
+    *error_message = "Failed to push JNI local frame.";
+    if (attached)
+      s_java_vm->DetachCurrentThread();
+    return;
+  }
+
+  jstring jurl = StdStringToJString(env, url);
+  jstring jpost_data = post_data.empty() ? nullptr : StdStringToJString(env, post_data);
+
+  jclass string_class = env->FindClass("java/lang/String");
+  jobjectArray jheaders = env->NewObjectArray(static_cast<jsize>(headers.size()), string_class, nullptr);
+  env->DeleteLocalRef(string_class);
+  if (!jheaders)
+  {
+    *error_message = "Failed to allocate JNI header array.";
+    env->PopLocalFrame(nullptr);
+    if (attached)
+      s_java_vm->DetachCurrentThread();
+    return;
+  }
+
+  for (size_t i = 0; i < headers.size(); i++)
+  {
+    jstring jheader = StdStringToJString(env, headers[i]);
+    env->SetObjectArrayElement(jheaders, static_cast<jsize>(i), jheader);
+    env->DeleteLocalRef(jheader);
+  }
+
+  jobject jresult = env->CallStaticObjectMethod(s_http_helper_class, s_http_request_method, jurl, jpost_data, jheaders,
+                                                static_cast<jint>(timeout_seconds));
+  if (env->ExceptionCheck())
+  {
+    env->ExceptionDescribe();
+    env->ExceptionClear();
+    *error_message = "Exception while performing HTTP request.";
+    env->PopLocalFrame(nullptr);
+    if (attached)
+      s_java_vm->DetachCurrentThread();
+    return;
+  }
+
+  if (!jresult)
+  {
+    *error_message = "HTTP request returned no result.";
+    env->PopLocalFrame(nullptr);
+    if (attached)
+      s_java_vm->DetachCurrentThread();
+    return;
+  }
+
+  auto* const jarray = static_cast<jobjectArray>(jresult);
+  if (env->GetArrayLength(jarray) < 4)
+  {
+    *error_message = "HTTP request returned an invalid result.";
+    env->PopLocalFrame(nullptr);
+    if (attached)
+      s_java_vm->DetachCurrentThread();
+    return;
+  }
+
+  jstring jstatus = static_cast<jstring>(env->GetObjectArrayElement(jarray, 0));
+  jstring jerror = static_cast<jstring>(env->GetObjectArrayElement(jarray, 1));
+  jstring jcontent_type = static_cast<jstring>(env->GetObjectArrayElement(jarray, 2));
+  jbyteArray jbody = static_cast<jbyteArray>(env->GetObjectArrayElement(jarray, 3));
+
+  const std::string status_string = JStringToStdString(env, jstatus);
+  *status_code = static_cast<s32>(std::strtol(status_string.c_str(), nullptr, 10));
+  *error_message = JStringToStdString(env, jerror);
+  *content_type = JStringToStdString(env, jcontent_type);
+  if (*status_code < 0)
+  {
+    __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "HTTP request failed (%d) for '%.*s': %s", *status_code,
+                        static_cast<int>(url.size()), url.data(), error_message->c_str());
+  }
+  else if (*status_code >= 400)
+  {
+    __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "HTTP request returned %d for '%.*s'", *status_code,
+                        static_cast<int>(url.size()), url.data());
+  }
+  if (jbody)
+  {
+    const jsize body_size = env->GetArrayLength(jbody);
+    data->resize(static_cast<size_t>(body_size));
+    if (body_size > 0)
+      env->GetByteArrayRegion(jbody, 0, body_size, reinterpret_cast<jbyte*>(data->data()));
+  }
+
+  env->PopLocalFrame(nullptr);
+  if (attached)
+    s_java_vm->DetachCurrentThread();
+}
+
+static void EnsureAndroidHTTPBackend(JNIEnv* env)
+{
+  std::call_once(s_http_backend_once, [env]() {
+    if (env->GetJavaVM(&s_java_vm) != JNI_OK)
+    {
+      __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Failed to get JavaVM for HTTP backend");
+      return;
+    }
+
+    jclass helper_class = env->FindClass("com/duckstation/android/HttpHelper");
+    if (!helper_class)
+    {
+      env->ExceptionDescribe();
+      env->ExceptionClear();
+      __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Failed to find HttpHelper class");
+      return;
+    }
+
+    jmethodID request_method =
+      env->GetStaticMethodID(helper_class, "request",
+                             "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)[Ljava/lang/Object;");
+    if (!request_method)
+    {
+      env->ExceptionDescribe();
+      env->ExceptionClear();
+      env->DeleteLocalRef(helper_class);
+      __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Failed to find HttpHelper.request()");
+      return;
+    }
+
+    s_http_helper_class = static_cast<jclass>(env->NewGlobalRef(helper_class));
+    env->DeleteLocalRef(helper_class);
+    s_http_request_method = request_method;
+    HTTPDownloader::SetAndroidHTTPRequestFunction(&AndroidHTTPRequest);
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "Android HTTP backend initialized");
+  });
+}
+#endif
+
+jobjectArray StdStringVectorToJStringArray(JNIEnv* env, const std::vector<std::string>& values)
+{
+  jclass string_class = env->FindClass("java/lang/String");
+  jobjectArray result = env->NewObjectArray(static_cast<jsize>(values.size()), string_class, nullptr);
+  env->DeleteLocalRef(string_class);
+  for (size_t i = 0; i < values.size(); i++)
+  {
+    jstring value = StdStringToJString(env, values[i]);
+    env->SetObjectArrayElement(result, static_cast<jsize>(i), value);
+    env->DeleteLocalRef(value);
+  }
+  return result;
+}
+
 } // namespace
 
 extern "C" {
@@ -31,6 +232,9 @@ extern "C" {
 JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeInitialize(JNIEnv* env, jobject /*thiz*/,
                                                                                    jstring data_dir)
 {
+#if defined(__ANDROID__)
+  EnsureAndroidHTTPBackend(env);
+#endif
   return AndroidHost::Initialize(JStringToStdString(env, data_dir)) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -215,18 +419,87 @@ JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeScan
   return result;
 }
 
+JNIEXPORT jstring JNICALL Java_com_duckstation_android_NativeLib_nativeGetCoversDir(JNIEnv* env, jobject /*thiz*/)
+{
+  return StdStringToJString(env, AndroidHost::GetCoversDirectory());
+}
+
+JNIEXPORT jstring JNICALL Java_com_duckstation_android_NativeLib_nativeDownloadCovers(JNIEnv* env, jobject /*thiz*/,
+                                                                                       jobjectArray urls,
+                                                                                       jboolean use_serial)
+{
+  std::vector<std::string> url_list;
+  if (urls)
+  {
+    const jsize count = env->GetArrayLength(urls);
+    url_list.reserve(static_cast<size_t>(count));
+    for (jsize i = 0; i < count; i++)
+    {
+      jstring jurl = static_cast<jstring>(env->GetObjectArrayElement(urls, i));
+      if (jurl)
+      {
+        url_list.push_back(JStringToStdString(env, jurl));
+        env->DeleteLocalRef(jurl);
+      }
+    }
+  }
+
+  return StdStringToJString(env, AndroidHost::DownloadGameCovers(url_list, use_serial == JNI_TRUE));
+}
+
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyTextureSettings(
   JNIEnv* env, jobject /*thiz*/, jboolean enable_replacements, jboolean enable_vram_write_replacements,
-  jboolean preload_textures, jboolean dump_textures, jboolean dump_vram_writes, jstring textures_dir)
+  jboolean preload_textures, jboolean dump_textures, jboolean dump_vram_writes, jboolean enable_texture_cache,
+  jstring textures_dir)
 {
   AndroidHost::ApplyTextureSettings(enable_replacements == JNI_TRUE, enable_vram_write_replacements == JNI_TRUE,
-                                      preload_textures == JNI_TRUE, dump_textures == JNI_TRUE,
-                                      dump_vram_writes == JNI_TRUE, JStringToStdString(env, textures_dir));
+                                    preload_textures == JNI_TRUE, dump_textures == JNI_TRUE,
+                                    dump_vram_writes == JNI_TRUE, enable_texture_cache == JNI_TRUE,
+                                    JStringToStdString(env, textures_dir));
 }
 
 JNIEXPORT jstring JNICALL Java_com_duckstation_android_NativeLib_nativeGetTexturesDir(JNIEnv* env, jobject /*thiz*/)
 {
   return env->NewStringUTF(AndroidHost::GetTexturesDir().c_str());
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyAchievementSettings(
+  JNIEnv* /*env*/, jobject /*thiz*/, jboolean enabled, jboolean hardcore_mode, jboolean notifications,
+  jboolean leaderboard_notifications, jboolean sound_effects)
+{
+  AndroidHost::ApplyAchievementSettings(enabled == JNI_TRUE, hardcore_mode == JNI_TRUE, notifications == JNI_TRUE,
+                                        leaderboard_notifications == JNI_TRUE, sound_effects == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeAchievementsLogin(JNIEnv* env, jobject /*thiz*/,
+                                                                                      jstring username,
+                                                                                      jstring password)
+{
+  AndroidHost::AchievementsLogin(JStringToStdString(env, username), JStringToStdString(env, password));
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeAchievementsLogout(JNIEnv* /*env*/,
+                                                                                       jobject /*thiz*/)
+{
+  AndroidHost::AchievementsLogout();
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeGetAchievementsState(JNIEnv* env,
+                                                                                                 jobject /*thiz*/)
+{
+  return StdStringVectorToJStringArray(env, AndroidHost::GetAchievementState());
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeGetAchievementsList(JNIEnv* env,
+                                                                                                jobject /*thiz*/)
+{
+  return StdStringVectorToJStringArray(env, AndroidHost::GetAchievementList());
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativePollAchievementNotifications(
+  JNIEnv* env, jobject /*thiz*/)
+{
+  return StdStringVectorToJStringArray(env, AndroidHost::PollAchievementNotifications());
 }
 
 } // extern "C"

@@ -88,14 +88,43 @@ void ToggleCheatsMenu();
 /// Applies console, CPU, and memory card settings (and live-reloads if system is running).
 void ApplyConsoleSettings(int region_index, int cpu_mode_index, int memcard1_type, int memcard2_type);
 
-/// Scans the specified directories and returns formatted game list entries ("title\tserial\tregion\tpath\tsize").
+/// Scans the specified directories and returns formatted game list entries
+/// ("title\tserial\tregion\tpath\tsize\tcover_path"). The cover path is empty when the game has no cover.
 std::vector<std::string> ScanGameDirectories(const std::vector<std::string>& dirs, bool invalidate_cache);
+
+/// Returns the covers directory (EmuFolders::Covers), where box art images are looked up.
+std::string GetCoversDirectory();
+
+/// Downloads covers for entries which do not have one yet, using DuckStation's URL templates
+/// (${title}, ${localizedtitle}, ${savetitle}, ${filetitle}, ${serial}). Returns "ok\t<count>" on success,
+/// or "err\t<message>" on failure.
+std::string DownloadGameCovers(const std::vector<std::string>& url_templates, bool use_serial);
 
 /// Applies texture replacement and dumping settings (and live-reloads if system is running).
 void ApplyTextureSettings(bool enable_replacements, bool enable_vram_write_replacements, bool preload_textures,
-                          bool dump_textures, bool dump_vram_writes, const std::string& textures_dir);
+                          bool dump_textures, bool dump_vram_writes, bool enable_texture_cache,
+                          const std::string& textures_dir);
 
 /// Returns the active EmuFolders::Textures directory.
 std::string GetTexturesDir();
+
+/// Applies RetroAchievements settings (and live-reloads the client if core is initialized).
+void ApplyAchievementSettings(bool enabled, bool hardcore_mode, bool notifications, bool leaderboard_notifications,
+                              bool sound_effects);
+
+/// Starts a RetroAchievements login. The result can be polled through GetAchievementState().
+void AchievementsLogin(const std::string& username, const std::string& password);
+
+/// Logs out of RetroAchievements and clears the saved credentials.
+void AchievementsLogout();
+
+/// Returns the current RetroAchievements state as a fixed-order string array.
+std::vector<std::string> GetAchievementState();
+
+/// Returns the current game's achievements as a JSON object per entry.
+std::vector<std::string> GetAchievementList();
+
+/// Returns and clears pending achievement notifications (JSON objects with title/message/badge_url).
+std::vector<std::string> PollAchievementNotifications();
 
 } // namespace AndroidHost

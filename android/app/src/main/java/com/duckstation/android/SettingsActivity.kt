@@ -8,25 +8,32 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
 
+/**
+ * XMB settings frontend. The horizontal axis carries every emulator configuration group and the
+ * vertical axis carries the options themselves (tap to change, badge shows the current value).
+ */
 class SettingsActivity : Activity() {
 
     companion object {
@@ -34,493 +41,758 @@ class SettingsActivity : Activity() {
         private const val REQUEST_ADD_GAME_DIR = 3002
     }
 
-    private val tabNames = arrayOf(
-        "General",
-        "BIOS",
-        "Console",
-        "Game List",
-        "Graphics",
-        "Textures",
-        "Audio",
-        "Memory Cards",
-        "Controllers"
-    )
+    private lateinit var categoryBar: XmbCategoryBar
+    private lateinit var itemList: XmbItemList
+    private lateinit var statusLine: TextView
 
-    private val tabTextViews = mutableListOf<TextView>()
-    private val tabIndicators = mutableListOf<View>()
-    private val tabPanels = mutableListOf<View>()
-    private lateinit var biosSummaryView: TextView
-    private lateinit var storageSummaryView: TextView
-    private lateinit var dirsContainer: LinearLayout
+    private var currentCategory = 0
+    private val categorySelection = IntArray(10)
+    private val categoryItems = mutableListOf<MutableList<XmbItem>>()
+
+    private val categoryLabels = listOf(
+        "Geral", "BIOS", "Console", "Biblioteca", "Gráficos",
+        "Texturas", "Conquistas", "Áudio", "Mem. Cards", "Controles"
+    )
+    // XMB menu icons from the reference theme (free floating white line art).
+    private val categoryIcons = listOf(
+        Xmb.ICON_ADVANCED, Xmb.ICON_SYSTEM, Xmb.ICON_GAMES, Xmb.ICON_SCRAPER, Xmb.ICON_UI,
+        Xmb.ICON_UI, Xmb.ICON_ACHIEVEMENTS, Xmb.ICON_SOUND, Xmb.ICON_FOLDER, Xmb.ICON_CONTROLLERS
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = LinearLayout(this).apply {
+        ensureNativeInitialized()
+
+        repeat(categoryLabels.size) { categoryItems.add(mutableListOf()) }
+
+        val root = FrameLayout(this)
+        root.addView(XmbWaveBackground(this), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#121418"))
         }
 
-        // Top App Bar (#1E222A, 56dp)
-        val appBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#1E222A"))
-            setPadding(dp(8), 0, dp(16), 0)
-        }
-        val backBtn = TextView(this).apply {
-            text = "←"
-            textSize = 22f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(8), dp(16), dp(8))
-            setOnClickListener {
-                PrefsHelper.applyAllSettingsToNative(this@SettingsActivity)
-                finish()
+        content.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        content.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.055f))
+
+        categoryBar = XmbCategoryBar(this).apply {
+            setCategories(categoryLabels, categoryIcons)
+            onCategorySelected = { index ->
+                XmbSound.systemBrowse(this@SettingsActivity)
+                selectCategory(index)
             }
         }
-        val title = TextView(this).apply {
-            text = "App Settings"
-            textSize = 20f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        appBar.addView(backBtn)
-        appBar.addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        root.addView(appBar, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)))
+        content.addView(categoryBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // Material Tab Strip (#1E222A, horizontally scrollable)
-        val tabScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setBackgroundColor(Color.parseColor("#1E222A"))
-            elevation = dp(4).toFloat()
-        }
-        val tabBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        tabNames.forEachIndexed { index, name ->
-            val tabItem = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setOnClickListener { selectTab(index) }
+        content.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.02f))
+
+        itemList = XmbItemList(this).apply {
+            setPadding(Xmb.dp(this@SettingsActivity, 18f), 0, Xmb.dp(this@SettingsActivity, 10f), 0)
+            onItemActivated = { index ->
+                XmbSound.select(this@SettingsActivity)
+                categoryItems.getOrNull(currentCategory)?.getOrNull(index)?.action?.invoke()
             }
-            val tv = TextView(this).apply {
-                text = name
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(16), dp(12), dp(16), dp(10))
-                setTextColor(Color.parseColor("#9BA3B0"))
+            onSelectionChanged = { index ->
+                XmbSound.scroll(this@SettingsActivity)
+                categorySelection[currentCategory] = index
             }
-            val indicator = View(this).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-            }
-            tabTextViews.add(tv)
-            tabIndicators.add(indicator)
-            tabItem.addView(tv)
-            tabItem.addView(indicator, LinearLayout.LayoutParams(MATCH_PARENT, dp(3)))
-            tabBar.addView(tabItem)
         }
-        tabScroll.addView(tabBar)
-        root.addView(tabScroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        content.addView(itemList, LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.78f))
 
-        // Content container
-        val contentScroll = ScrollView(this)
-        val panelHost = FrameLayout(this)
+        content.addView(buildLegend(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        tabPanels.add(buildGeneralTab())
-        tabPanels.add(buildBiosTab())
-        tabPanels.add(buildConsoleTab())
-        tabPanels.add(buildGameListTab())
-        tabPanels.add(buildGraphicsTab())
-        tabPanels.add(buildTexturesTab())
-        tabPanels.add(buildAudioTab())
-        tabPanels.add(buildMemoryCardsTab())
-        tabPanels.add(buildControllersTab())
-
-        for (panel in tabPanels) {
-            panelHost.addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
-        contentScroll.addView(panelHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        root.addView(contentScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-
+        root.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         setContentView(root)
-        selectTab(0)
+
+        rebuildItems()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::storageSummaryView.isInitialized) {
-            storageSummaryView.text = if (Environment.isExternalStorageManager()) {
-                "Granted — DuckStation can scan external game folders"
-            } else {
-                "Required — tap to grant All Files Access"
-            }
+        // The window is ready here, so the system bars can be hidden safely.
+        hideXmbSystemUi()
+        ensureNativeInitialized()
+        refreshStatusLine()
+        rebuildItems()
+    }
+
+    /** PS3-style full screen: lays the XMB out behind the bars and hides them (no black strip). */
+    @Suppress("DEPRECATION")
+    private fun hideXmbSystemUi() {
+        window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+
+        // Draw into the camera cutout too, otherwise MIUI keeps a black strip there.
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+
+        window.insetsController?.let { controller ->
+            controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus)
+            hideXmbSystemUi()
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // XMB shell
+    // ---------------------------------------------------------------------------------------------
+
+    private fun buildTopBar(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Xmb.dp(this@SettingsActivity, 12f), Xmb.dp(this@SettingsActivity, 14f), Xmb.dp(this@SettingsActivity, 16f), 0)
+        }
+
+        val back = Xmb.squareIcon(this, "←", 36, false, Color.WHITE, 16f).apply {
+            setOnClickListener { finish() }
+        }
+        row.addView(back, LinearLayout.LayoutParams(Xmb.dp(this, 36f), Xmb.dp(this, 36f)))
+
+        row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
+        // Clock, date and status line removed: the XMB is cleaner and the screen stays full.
+        statusLine = TextView(this)
+        return row
+    }
+
+    private fun buildLegend(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Xmb.dp(this@SettingsActivity, 20f), Xmb.dp(this@SettingsActivity, 8f), Xmb.dp(this@SettingsActivity, 20f), Xmb.dp(this@SettingsActivity, 14f))
+        }
+        row.addView(Xmb.legendItem(this, Xmb.BUTTON_B, null, "Alterar"))
+        row.addView(Xmb.legendItem(this, null, "◀▶", "Categoria"))
+        row.addView(Xmb.legendItem(this, null, "▲▼", "Rolar"))
+        return row
+    }
+
+    private fun refreshStatusLine() {
+        statusLine.text = "${categoryLabels.size} grupos • RA: ${achievementsShortStatus()}"
+    }
+
+    private fun achievementsShortStatus(): String {
+        return try {
+            val state = NativeLib.nativeGetAchievementsState()
+            when {
+                state.size < 15 -> "OFF"
+                state[2] == "1" -> "ON (${state[3]})"
+                state[12] == "1" -> "LOGIN..."
+                else -> "OFF"
+            }
+        } catch (e: Throwable) {
+            "OFF"
+        }
+    }
+
+    private fun selectCategory(index: Int) {
+        currentCategory = index.coerceIn(0, categoryLabels.size - 1)
+        rebuildItems()
+    }
+
+    private fun rebuildItems() {
+        categoryItems[currentCategory] = buildCategoryItems(currentCategory)
+        itemList.setItems(categoryItems[currentCategory], categorySelection[currentCategory])
+        categorySelection[currentCategory] = itemList.selectedIndex
+        refreshStatusLine()
+    }
+
+    private fun applyAndRefresh() {
         PrefsHelper.applyAllSettingsToNative(this)
-        super.onBackPressed()
+        rebuildItems()
     }
 
-    private fun selectTab(index: Int) {
-        tabTextViews.forEachIndexed { i, tv ->
-            val active = (i == index)
-            tv.setTextColor(if (active) Color.parseColor("#58A6FF") else Color.parseColor("#9BA3B0"))
-            tabIndicators[i].setBackgroundColor(if (active) Color.parseColor("#58A6FF") else Color.TRANSPARENT)
+    private fun dp(value: Int): Int = Xmb.dp(this, value.toFloat())
+
+    // ---------------------------------------------------------------------------------------------
+    // Item builders
+    // ---------------------------------------------------------------------------------------------
+
+    private fun buildCategoryItems(category: Int): MutableList<XmbItem> {
+        val items = mutableListOf<XmbItem>()
+        when (category) {
+            0 -> buildGeneralItems(items)
+            1 -> buildBiosItems(items)
+            2 -> buildConsoleItems(items)
+            3 -> buildLibraryItems(items)
+            4 -> buildGraphicsItems(items)
+            5 -> buildTextureItems(items)
+            6 -> buildAchievementItems(items)
+            7 -> buildAudioItems(items)
+            8 -> buildMemoryCardItems(items)
+            else -> buildControllerItems(items)
         }
-        tabPanels.forEachIndexed { i, panel ->
-            panel.visibility = if (i == index) View.VISIBLE else View.GONE
-        }
+        return items
     }
 
-    private fun buildGeneralTab(): LinearLayout {
+    private fun switchItem(
+        title: String,
+        subtitle: String,
+        key: String,
+        defaultValue: Boolean,
+        onChanged: ((Boolean) -> Unit)? = null
+    ): XmbItem {
         val prefs = PrefsHelper.prefs(this)
-        return panelColumn().apply {
-            addCategoryHeader(this, "On-Screen Display")
-            addSwitchPreference(
-                this,
-                "Show FPS & Emulation Speed",
-                "Display frame rate and speed percentage in the corner",
-                prefs.getBoolean(PrefsHelper.KEY_SHOW_FPS, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_SHOW_FPS, v).apply() }
+        val value = prefs.getBoolean(key, defaultValue)
+        return XmbItem(
+            title, subtitle, if (value) "ON" else "OFF",
+            if (value) Xmb.PS1_TRIANGLE else 0x99FFFFFF.toInt()
+        ) {
+            val next = !PrefsHelper.prefs(this).getBoolean(key, defaultValue)
+            PrefsHelper.prefs(this).edit().putBoolean(key, next).apply()
+            onChanged?.invoke(next)
+            applyAndRefresh()
+        }
+    }
 
-            addCategoryHeader(this, "Interface & Storage")
-            addSwitchPreference(
-                this,
-                "Show On-Screen Touch Controls",
-                "Display virtual PlayStation gamepad overlay during play",
-                prefs.getBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, true)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, v).apply() }
+    private fun listItem(
+        title: String,
+        options: Array<String>,
+        currentIndex: Int,
+        onSelected: (Int) -> Unit
+    ): XmbItem {
+        val index = currentIndex.coerceIn(0, options.lastIndex)
+        return XmbItem(
+            title, "Atual: ${options[index]}", "${index + 1}/${options.size}", Xmb.ACCENT
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(options, index) { dialog, which ->
+                    onSelected(which)
+                    dialog.dismiss()
+                    applyAndRefresh()
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        }
+    }
 
-            val storageSummary = if (Environment.isExternalStorageManager()) {
-                "Granted — DuckStation can scan external game folders"
-            } else {
-                "Required — tap to grant All Files Access"
-            }
-            storageSummaryView = addActionPreference(
-                this,
-                "Manage All Files Access",
-                storageSummary
-            ) {
-                val intent = Intent(
+    private fun actionItem(
+        title: String,
+        subtitle: String,
+        badge: String,
+        badgeColor: Int = Color.WHITE,
+        action: () -> Unit
+    ): XmbItem {
+        return XmbItem(title, subtitle, badge, badgeColor) { action() }
+    }
+
+    private fun buildGeneralItems(items: MutableList<XmbItem>) {
+        val prefs = PrefsHelper.prefs(this)
+        items.add(switchItem(
+            "Mostrar FPS e Velocidade",
+            "Exibe a taxa de quadros e a porcentagem de velocidade no canto",
+            PrefsHelper.KEY_SHOW_FPS, false
+        ))
+
+        items.add(actionItem(
+            "Gerenciar Acesso a Arquivos",
+            if (Environment.isExternalStorageManager()) "Concedido — pastas externas podem ser lidas" else
+                "Necessário — conceder acesso a todos os arquivos",
+            "PERM", Xmb.PS1_CIRCLE
+        ) {
+            startActivity(
+                Intent(
                     Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                     Uri.parse("package:$packageName")
                 )
-                startActivity(intent)
-            }
-        }
+            )
+        })
+
+        items.add(actionItem(
+            "Atualizar Estado",
+            "Reaplicar todas as configurações no núcleo de emulação",
+            "↻", Xmb.PS1_YELLOW
+        ) {
+            PrefsHelper.applyAllSettingsToNative(this)
+            Toast.makeText(this, "Configurações aplicadas", Toast.LENGTH_SHORT).show()
+        })
+
+        items.add(XmbItem(
+            "Versão",
+            "DuckStation Android • arm64-v8a • XMB",
+            "INFO", 0x99FFFFFF.toInt()
+        ) {
+            Toast.makeText(this, "DuckStation XMB para Android (arm64-v8a)", Toast.LENGTH_SHORT).show()
+        })
     }
 
-    private fun buildBiosTab(): LinearLayout {
+    private fun buildBiosItems(items: MutableList<XmbItem>) {
         val prefs = PrefsHelper.prefs(this)
-        return panelColumn().apply {
-            addCategoryHeader(this, "BIOS Image")
-            val installedBios = prefs.getString(PrefsHelper.KEY_BIOS_NAME, null)
-            biosSummaryView = addActionPreference(
-                this,
-                "Select BIOS File",
-                installedBios?.let { "Installed: $it" } ?: "No BIOS selected (.bin)"
-            ) {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
+        val installed = prefs.getString(PrefsHelper.KEY_BIOS_NAME, null)
+        items.add(actionItem(
+            "Selecionar Arquivo BIOS",
+            installed?.let { "Instalado: $it" } ?: "Nenhum BIOS selecionado (.bin)",
+            "BIOS", Xmb.PS1_CROSS
+        ) {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            startActivityForResult(intent, REQUEST_PICK_BIOS)
+        })
+
+        items.add(switchItem(
+            "Fast Boot (pular abertura)",
+            "Ignora o logo de inicialização do PlayStation e inicia o jogo direto",
+            PrefsHelper.KEY_FAST_BOOT, false
+        ))
+    }
+
+    private fun buildConsoleItems(items: MutableList<XmbItem>) {
+        val prefs = PrefsHelper.prefs(this)
+        items.add(listItem(
+            "Região do Console",
+            PrefsHelper.CONSOLE_REGION_LABELS,
+            prefs.getInt(PrefsHelper.KEY_CONSOLE_REGION, 0)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_CONSOLE_REGION, it).apply() })
+
+        items.add(listItem(
+            "Modo de Execução da CPU",
+            PrefsHelper.CPU_MODE_LABELS,
+            prefs.getInt(PrefsHelper.KEY_CPU_MODE, 2)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_CPU_MODE, it).apply() })
+    }
+
+    private fun buildLibraryItems(items: MutableList<XmbItem>) {
+        items.add(actionItem(
+            "Adicionar Pasta de Jogos",
+            "Escolher um diretório com imagens de PS1 (ISO, CUE, CHD, PBP)",
+            "DIR", Xmb.PS1_CROSS
+        ) {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_ADD_GAME_DIR)
+        })
+
+        items.add(actionItem(
+            "Reescanear Todos os Jogos",
+            "Atualiza o catálogo a partir dos diretórios configurados",
+            "SCAN", Xmb.PS1_SQUARE
+        ) {
+            val dirs = PrefsHelper.getGameDirs(this).toTypedArray()
+            Thread {
+                val entries = NativeLib.nativeScanGames(dirs, true)
+                runOnUiThread {
+                    Toast.makeText(this, "${entries.size} jogo(s) encontrados", Toast.LENGTH_SHORT).show()
                 }
-                startActivityForResult(intent, REQUEST_PICK_BIOS)
-            }
+            }.start()
+        })
 
-            addCategoryHeader(this, "Boot Options")
-            addSwitchPreference(
-                this,
-                "Fast Boot (Skip BIOS Intro)",
-                "Skip the PlayStation startup logo and boot games faster",
-                prefs.getBoolean(PrefsHelper.KEY_FAST_BOOT, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_FAST_BOOT, v).apply() }
-        }
-    }
-
-    private fun buildConsoleTab(): LinearLayout {
-        val prefs = PrefsHelper.prefs(this)
-        return panelColumn().apply {
-            addCategoryHeader(this, "Console")
-            addListPreference(
-                this,
-                "Console Region",
-                PrefsHelper.CONSOLE_REGION_LABELS,
-                prefs.getInt(PrefsHelper.KEY_CONSOLE_REGION, 0)
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_CONSOLE_REGION, idx).apply() }
-
-            addCategoryHeader(this, "CPU Emulation")
-            addListPreference(
-                this,
-                "CPU Execution Mode",
-                PrefsHelper.CPU_MODE_LABELS,
-                prefs.getInt(PrefsHelper.KEY_CPU_MODE, 2)
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_CPU_MODE, idx).apply() }
-        }
-    }
-
-    private fun buildGameListTab(): LinearLayout {
-        return panelColumn().apply {
-            addCategoryHeader(this, "Library Actions")
-            addActionPreference(
-                this,
-                "Add Game Directory",
-                "Select a folder containing PS1 disc images (ISO, CUE, CHD, PBP)"
-            ) {
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_ADD_GAME_DIR)
-            }
-            addActionPreference(
-                this,
-                "Rescan All Games",
-                "Refresh the game library from all configured directories"
-            ) {
-                val dirs = PrefsHelper.getGameDirs(this@SettingsActivity).toTypedArray()
-                Thread {
-                    val entries = NativeLib.nativeScanGames(dirs, true)
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            "Scanned ${entries.size} game(s)",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }.start()
-            }
-
-            addCategoryHeader(this, "Search Directories")
-            dirsContainer = LinearLayout(this@SettingsActivity).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            addView(dirsContainer)
-            refreshGameDirsList()
-        }
-    }
-
-    private fun refreshGameDirsList() {
-        dirsContainer.removeAllViews()
         val dirs = PrefsHelper.getGameDirs(this)
         if (dirs.isEmpty()) {
-            dirsContainer.addView(TextView(this).apply {
-                text = "No directories added yet."
-                textSize = 13f
-                setTextColor(Color.parseColor("#9BA3B0"))
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+            items.add(actionItem(
+                "Nenhuma Pasta Configurada",
+                "Toque para adicionar o diretório das suas imagens de PS1",
+                "—", 0x99FFFFFF.toInt()
+            ) {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_ADD_GAME_DIR)
             })
+        } else {
+            for (dir in dirs) {
+                items.add(actionItem(
+                    "Pasta de Jogos",
+                    dir,
+                    "DIR", Color.WHITE
+                ) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Remover Pasta")
+                        .setMessage(dir)
+                        .setPositiveButton("Remover") { _, _ ->
+                            val updated = PrefsHelper.getGameDirs(this)
+                            updated.remove(dir)
+                            PrefsHelper.setGameDirs(this, updated)
+                            applyAndRefresh()
+                        }
+                        .setNegativeButton("Cancelar", null)
+                        .show()
+                })
+            }
+        }
+    }
+
+    private fun buildGraphicsItems(items: MutableList<XmbItem>) {
+        val prefs = PrefsHelper.prefs(this)
+        items.add(listItem(
+            "Renderer", PrefsHelper.RENDERER_LABELS,
+            prefs.getInt(PrefsHelper.KEY_RENDERER, NativeLib.RENDERER_OPENGL_ES)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_RENDERER, it).apply() })
+
+        val resScale = prefs.getInt(PrefsHelper.KEY_RES_SCALE, 1)
+        items.add(listItem(
+            "Escala de Resolução Interna", PrefsHelper.RESOLUTION_LABELS,
+            PrefsHelper.RESOLUTION_SCALES.indexOf(resScale).coerceAtLeast(0)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_RES_SCALE, PrefsHelper.RESOLUTION_SCALES[it]).apply() })
+
+        items.add(listItem(
+            "Filtro de Texturas", PrefsHelper.TEXTURE_FILTER_LABELS,
+            prefs.getInt(PrefsHelper.KEY_TEX_FILTER, 0)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_TEX_FILTER, it).apply() })
+
+        items.add(listItem(
+            "Proporção de Tela", PrefsHelper.ASPECT_RATIO_LABELS,
+            prefs.getInt(PrefsHelper.KEY_ASPECT_RATIO, 0)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_ASPECT_RATIO, it).apply() })
+
+        items.add(switchItem(
+            "Correção de Geometria (PGXP)",
+            "Reduz o tremor de polígonos e o warping de texturas do PS1",
+            PrefsHelper.KEY_PGXP, false
+        ))
+
+        items.add(switchItem(
+            "Widescreen Hack",
+            "Renderiza a geometria 3D em 16:9 em vez de cortar a imagem",
+            PrefsHelper.KEY_WIDESCREEN, false
+        ))
+
+        items.add(switchItem(
+            "True Color (24-bit)",
+            "Desativa o dithering de 15 bits para gradientes mais suaves",
+            PrefsHelper.KEY_TRUE_COLOR, true
+        ))
+    }
+
+    private fun buildTextureItems(items: MutableList<XmbItem>) {
+        val prefs = PrefsHelper.prefs(this)
+        items.add(switchItem(
+            "Ativar Cache de Texturas",
+            "Necessário para dump e substituição de texturas",
+            PrefsHelper.KEY_TEX_CACHE, true
+        ))
+
+        items.add(switchItem(
+            "Ativar Substituição de Texturas",
+            "Carrega texturas PNG personalizadas da pasta de texturas",
+            PrefsHelper.KEY_TEX_REPLACE_ENABLE, false
+        ))
+
+        items.add(switchItem(
+            "Substituição de Escritas VRAM",
+            "Substitui texturas enviadas por transferências CPU→VRAM",
+            PrefsHelper.KEY_TEX_REPLACE_VRAM, false
+        ))
+
+        items.add(switchItem(
+            "Pré-carregar Texturas",
+            "Carrega todas as texturas de substituição na inicialização do jogo",
+            PrefsHelper.KEY_TEX_PRELOAD, false
+        ))
+
+        items.add(switchItem(
+            "Dump de Texturas",
+            "Salva as texturas do jogo como PNG para edição",
+            PrefsHelper.KEY_TEX_DUMP, false
+        ))
+
+        items.add(switchItem(
+            "Dump de Escritas VRAM",
+            "Salva texturas de escrita direta na VRAM como PNG",
+            PrefsHelper.KEY_TEX_DUMP_VRAM, false
+        ))
+
+        items.add(actionItem(
+            "Diretório de Texturas",
+            PrefsHelper.getTexturesDir(this),
+            "DIR", 0x99FFFFFF.toInt()
+        ) {
+            Toast.makeText(this, PrefsHelper.getTexturesDir(this), Toast.LENGTH_LONG).show()
+        })
+    }
+
+    private fun buildAchievementItems(items: MutableList<XmbItem>) {
+        val prefs = PrefsHelper.prefs(this)
+        items.add(switchItem(
+            "Ativar RetroAchievements",
+            "Rastreia conquistas, leaderboards e rich presence durante o jogo",
+            PrefsHelper.KEY_ACHIEVEMENTS_ENABLED, false
+        ) { applyAchievementPrefs() })
+
+        items.add(switchItem(
+            "Modo Hardcore",
+            "Desativa save states, rewind e cheats. Vale a partir do próximo jogo",
+            PrefsHelper.KEY_ACHIEVEMENTS_HARDCORE, false
+        ) { applyAchievementPrefs() })
+
+        items.add(switchItem(
+            "Notificações de Conquistas",
+            "Mostra o popup com o ícone ao desbloquear conquistas",
+            PrefsHelper.KEY_ACHIEVEMENTS_NOTIFICATIONS, true
+        ) { applyAchievementPrefs() })
+
+        items.add(actionItem(
+            "Conta RetroAchievements",
+            achievementsStatusText(),
+            "RA", Xmb.PS1_YELLOW
+        ) { showAchievementsAccountDialog() })
+
+        items.add(actionItem(
+            "Criar Conta",
+            "Abre retroachievements.org no navegador",
+            "WEB", Xmb.ACCENT
+        ) {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://retroachievements.org/register")))
+        })
+    }
+
+    private fun buildAudioItems(items: MutableList<XmbItem>) {
+        val prefs = PrefsHelper.prefs(this)
+        items.add(listItem(
+            "Backend de Áudio", PrefsHelper.AUDIO_BACKEND_LABELS,
+            prefs.getInt(PrefsHelper.KEY_AUDIO_BACKEND, NativeLib.AUDIO_AAUDIO)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_AUDIO_BACKEND, it).apply() })
+
+        val volume = prefs.getInt(PrefsHelper.KEY_AUDIO_VOLUME, 100)
+        items.add(XmbItem(
+            "Volume de Saída", "Ganho da saída de áudio", "$volume%", Xmb.ACCENT
+        ) { showVolumeDialog() })
+
+        items.add(switchItem(
+            "Silenciar Áudio",
+            "Silencia toda a saída de som emulada",
+            PrefsHelper.KEY_AUDIO_MUTED, false
+        ))
+    }
+
+    private fun buildMemoryCardItems(items: MutableList<XmbItem>) {
+        val prefs = PrefsHelper.prefs(this)
+        items.add(listItem(
+            "Tipo do Slot 1", PrefsHelper.MEMCARD_TYPE_LABELS,
+            prefs.getInt(PrefsHelper.KEY_MEMCARD1, 2)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_MEMCARD1, it).apply() })
+
+        items.add(listItem(
+            "Tipo do Slot 2", PrefsHelper.MEMCARD_TYPE_LABELS,
+            prefs.getInt(PrefsHelper.KEY_MEMCARD2, 0)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_MEMCARD2, it).apply() })
+    }
+
+    private fun buildControllerItems(items: MutableList<XmbItem>) {
+        items.add(switchItem(
+            "DualShock (Controle Analógico)",
+            "Usa o controle analógico (DualShock) no lugar do controle digital",
+            PrefsHelper.KEY_ANALOG_CONTROLLER, true
+        ))
+
+        items.add(switchItem(
+            "Mostrar Controles na Tela",
+            "Exibe o overlay de controle virtual quadrado durante o jogo",
+            PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, true
+        ))
+
+        items.add(XmbItem(
+            "Editor do Controle Virtual",
+            "Grade para mover os botões, com opacidade e tamanho por botão",
+            "EDIT", Xmb.ACCENT, iconAsset = Xmb.ICON_CONTROLLERS
+        ) {
+            startActivity(Intent(this, ControllerEditorActivity::class.java))
+        })
+    }
+
+    private fun showVolumeDialog() {
+        val prefs = PrefsHelper.prefs(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Xmb.dp(this@SettingsActivity, 20f), Xmb.dp(this@SettingsActivity, 12f),
+                Xmb.dp(this@SettingsActivity, 20f), 0)
+        }
+        val valueLabel = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+        }
+        val seekBar = SeekBar(this).apply {
+            max = 100
+            progress = PrefsHelper.prefs(this@SettingsActivity).getInt(PrefsHelper.KEY_AUDIO_VOLUME, 100)
+            setPadding(0, Xmb.dp(this@SettingsActivity, 10f), 0, Xmb.dp(this@SettingsActivity, 6f))
+        }
+        valueLabel.text = "${seekBar.progress}%"
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                valueLabel.text = "$progress%"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        container.addView(valueLabel)
+        container.addView(seekBar)
+
+        AlertDialog.Builder(this)
+            .setTitle("Volume de Saída")
+            .setView(container)
+            .setPositiveButton("Salvar") { _, _ ->
+                PrefsHelper.prefs(this).edit()
+                    .putInt(PrefsHelper.KEY_AUDIO_VOLUME, seekBar.progress).apply()
+                applyAndRefresh()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // RetroAchievements account
+    // ---------------------------------------------------------------------------------------------
+
+    private fun ensureNativeInitialized() {
+        NativeLib.nativeInitialize(filesDir.absolutePath)
+    }
+
+    private fun applyAchievementPrefs() {
+        ensureNativeInitialized()
+        PrefsHelper.applyAllSettingsToNative(this)
+    }
+
+    private fun achievementsStatusText(): String {
+        ensureNativeInitialized()
+        return try {
+            val state = NativeLib.nativeGetAchievementsState()
+            when {
+                state.size < 15 -> "Indisponível"
+                state[2] == "1" -> "Conectado como ${state[3]} — ${state[4]} pontos"
+                state[12] == "1" -> "Entrando no RetroAchievements..."
+                state[14] == "1" -> "Credenciais salvas — toque para entrar"
+                else -> "Não conectado"
+            }
+        } catch (e: Throwable) {
+            "Indisponível"
+        }
+    }
+
+    private fun showAchievementsAccountDialog() {
+        ensureNativeInitialized()
+        val state = try {
+            NativeLib.nativeGetAchievementsState()
+        } catch (e: Throwable) {
+            Toast.makeText(this, "Conquistas indisponíveis.", Toast.LENGTH_SHORT).show()
             return
         }
 
-        for (dir in dirs) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+        if (state.size >= 15 && state[2] == "1") {
+            val gameLine = if (state[6].isNotEmpty()) "\n\nJogo atual: ${state[6]}" else ""
+            AlertDialog.Builder(this)
+                .setTitle("RetroAchievements")
+                .setMessage(
+                    "Conectado como ${state[3]}\n" +
+                        "${state[4]} pontos (${state[5]} casual)" + gameLine
+                )
+                .setPositiveButton("Sair") { _, _ ->
+                    NativeLib.nativeAchievementsLogout()
+                    Toast.makeText(this, "Desconectado do RetroAchievements", Toast.LENGTH_SHORT).show()
+                    rebuildItems()
+                }
+                .setNegativeButton("Fechar", null)
+                .show()
+        } else {
+            showAchievementsLoginDialog()
+        }
+    }
+
+    private fun showAchievementsLoginDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Xmb.dp(this@SettingsActivity, 20f), Xmb.dp(this@SettingsActivity, 8f),
+                Xmb.dp(this@SettingsActivity, 20f), 0)
+        }
+        val usernameInput = EditText(this).apply {
+            hint = "Usuário"
+            isSingleLine = true
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#7D8590"))
+        }
+        val passwordInput = EditText(this).apply {
+            hint = "Senha"
+            isSingleLine = true
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#7D8590"))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        layout.addView(usernameInput)
+        layout.addView(passwordInput)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Entrar no RetroAchievements")
+            .setMessage("A senha é usada uma única vez para obter um token de acesso; ela não é armazenada.")
+            .setView(layout)
+            .setPositiveButton("Entrar", null)
+            .setNegativeButton("Cancelar", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val username = usernameInput.text.toString().trim()
+                val password = passwordInput.text.toString()
+                if (username.isEmpty() || password.isEmpty()) {
+                    Toast.makeText(this, "Informe usuário e senha.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                startAchievementsLogin(username, password)
             }
-            val pathTv = TextView(this).apply {
-                text = dir
-                setTextColor(Color.WHITE)
-                textSize = 14f
-            }
-            val removeBtn = Button(this).apply {
-                text = "Remove"
-                textSize = 12f
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.parseColor("#8B2635"))
-                setOnClickListener {
-                    val updated = PrefsHelper.getGameDirs(this@SettingsActivity)
-                    updated.remove(dir)
-                    PrefsHelper.setGameDirs(this@SettingsActivity, updated)
-                    refreshGameDirsList()
+        }
+        dialog.show()
+    }
+
+    private fun startAchievementsLogin(username: String, password: String) {
+        ensureNativeInitialized()
+        NativeLib.nativeAchievementsLogin(username, password)
+        Toast.makeText(this, "Entrando...", Toast.LENGTH_SHORT).show()
+
+        val handler = Handler(Looper.getMainLooper())
+        val startTime = System.currentTimeMillis()
+        val poll = object : Runnable {
+            override fun run() {
+                val state = try {
+                    NativeLib.nativeGetAchievementsState()
+                } catch (e: Throwable) {
+                    null
+                }
+                if (state == null) {
+                    Toast.makeText(this@SettingsActivity, "Conquistas indisponíveis.", Toast.LENGTH_SHORT).show()
+                    return
+                }
+
+                val inProgress = state.size >= 13 && state[12] == "1"
+                // Give the request (30 second HTTP timeout) room to report its own error instead of racing it.
+                if (inProgress && System.currentTimeMillis() - startTime < 60000) {
+                    handler.postDelayed(this, 500)
+                    return
+                }
+
+                refreshStatusLine()
+                rebuildItems()
+                if (state.size >= 3 && state[2] == "1") {
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "Conectado como ${state[3]} (${state[4]} pontos)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    val error = state.getOrNull(13).orEmpty().ifEmpty { "Falha no login ou tempo esgotado." }
+                    AlertDialog.Builder(this@SettingsActivity)
+                        .setTitle("Falha no Login do RetroAchievements")
+                        .setMessage(error)
+                        .setPositiveButton("OK", null)
+                        .show()
                 }
             }
-            row.addView(pathTv, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            row.addView(removeBtn)
-            dirsContainer.addView(row)
-            dirsContainer.addView(dividerView())
         }
+        handler.postDelayed(poll, 500)
     }
 
-    private fun buildGraphicsTab(): LinearLayout {
-        val prefs = PrefsHelper.prefs(this)
-        return panelColumn().apply {
-            addCategoryHeader(this, "Rendering")
-            addListPreference(
-                this,
-                "Renderer",
-                PrefsHelper.RENDERER_LABELS,
-                prefs.getInt(PrefsHelper.KEY_RENDERER, 0)
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_RENDERER, idx).apply() }
-
-            val resScale = prefs.getInt(PrefsHelper.KEY_RES_SCALE, 1)
-            val resIdx = PrefsHelper.RESOLUTION_SCALES.indexOf(resScale).coerceAtLeast(0)
-            addListPreference(
-                this,
-                "Internal Resolution Scale",
-                PrefsHelper.RESOLUTION_LABELS,
-                resIdx
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_RES_SCALE, PrefsHelper.RESOLUTION_SCALES[idx]).apply() }
-
-            addListPreference(
-                this,
-                "Texture Filtering",
-                PrefsHelper.TEXTURE_FILTER_LABELS,
-                prefs.getInt(PrefsHelper.KEY_TEX_FILTER, 0)
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_TEX_FILTER, idx).apply() }
-
-            addListPreference(
-                this,
-                "Aspect Ratio",
-                PrefsHelper.ASPECT_RATIO_LABELS,
-                prefs.getInt(PrefsHelper.KEY_ASPECT_RATIO, 0)
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_ASPECT_RATIO, idx).apply() }
-
-            addCategoryHeader(this, "Enhancements")
-            addSwitchPreference(
-                this,
-                "PGXP Geometry Correction",
-                "Reduces polygon jitter and texture warping",
-                prefs.getBoolean(PrefsHelper.KEY_PGXP, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_PGXP, v).apply() }
-
-            addSwitchPreference(
-                this,
-                "Widescreen Hack",
-                "Renders 3D geometry in 16:9 instead of cropping",
-                prefs.getBoolean(PrefsHelper.KEY_WIDESCREEN, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_WIDESCREEN, v).apply() }
-
-            addSwitchPreference(
-                this,
-                "True Color Rendering (24-bit)",
-                "Disables 15-bit dithering for smoother color gradients",
-                prefs.getBoolean(PrefsHelper.KEY_TRUE_COLOR, true)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TRUE_COLOR, v).apply() }
-        }
-    }
-
-    private fun buildTexturesTab(): LinearLayout {
-        val prefs = PrefsHelper.prefs(this)
-        return panelColumn().apply {
-            addCategoryHeader(this, "Texture Replacement (Load)")
-            addSwitchPreference(
-                this,
-                "Enable Texture Replacement",
-                "Load custom PNG replacement textures from the textures folder",
-                prefs.getBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, v).apply() }
-
-            addSwitchPreference(
-                this,
-                "Enable VRAM Write Replacements",
-                "Replace textures uploaded via CPU-to-VRAM transfers",
-                prefs.getBoolean(PrefsHelper.KEY_TEX_REPLACE_VRAM, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_VRAM, v).apply() }
-
-            addSwitchPreference(
-                this,
-                "Preload Textures",
-                "Load all replacement textures into memory on game startup",
-                prefs.getBoolean(PrefsHelper.KEY_TEX_PRELOAD, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, v).apply() }
-
-            addCategoryHeader(this, "Texture Dumping")
-            addSwitchPreference(
-                this,
-                "Dump Textures",
-                "Save game textures as PNG files for editing/replacement",
-                prefs.getBoolean(PrefsHelper.KEY_TEX_DUMP, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, v).apply() }
-
-            addSwitchPreference(
-                this,
-                "Dump VRAM Writes",
-                "Dump direct VRAM write textures as PNG files",
-                prefs.getBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, v).apply() }
-
-            addCategoryHeader(this, "Textures Folder")
-            val texPath = PrefsHelper.getTexturesDir(this@SettingsActivity)
-            addActionPreference(
-                this,
-                "Textures Directory",
-                "$texPath\nDumps: <textures>/<SERIAL>/dumps\nReplacements: <textures>/<SERIAL>/replacements"
-            ) {
-                Toast.makeText(this@SettingsActivity, texPath, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    private fun buildAudioTab(): LinearLayout {
-        val prefs = PrefsHelper.prefs(this)
-        return panelColumn().apply {
-            addCategoryHeader(this, "Audio Output")
-            addListPreference(
-                this,
-                "Audio Backend",
-                PrefsHelper.AUDIO_BACKEND_LABELS,
-                prefs.getInt(PrefsHelper.KEY_AUDIO_BACKEND, 0)
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_AUDIO_BACKEND, idx).apply() }
-
-            addSeekBarPreference(
-                this,
-                "Output Volume",
-                "Master audio output gain",
-                0,
-                100,
-                prefs.getInt(PrefsHelper.KEY_AUDIO_VOLUME, 100),
-                "%"
-            ) { v -> prefs.edit().putInt(PrefsHelper.KEY_AUDIO_VOLUME, v).apply() }
-
-            addSwitchPreference(
-                this,
-                "Mute Audio",
-                "Silence all emulated sound output",
-                prefs.getBoolean(PrefsHelper.KEY_AUDIO_MUTED, false)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_AUDIO_MUTED, v).apply() }
-        }
-    }
-
-    private fun buildMemoryCardsTab(): LinearLayout {
-        val prefs = PrefsHelper.prefs(this)
-        return panelColumn().apply {
-            addCategoryHeader(this, "Memory Card Slots")
-            addListPreference(
-                this,
-                "Memory Card 1 Type",
-                PrefsHelper.MEMCARD_TYPE_LABELS,
-                prefs.getInt(PrefsHelper.KEY_MEMCARD1, 2)
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_MEMCARD1, idx).apply() }
-
-            addListPreference(
-                this,
-                "Memory Card 2 Type",
-                PrefsHelper.MEMCARD_TYPE_LABELS,
-                prefs.getInt(PrefsHelper.KEY_MEMCARD2, 0)
-            ) { idx -> prefs.edit().putInt(PrefsHelper.KEY_MEMCARD2, idx).apply() }
-        }
-    }
-
-    private fun buildControllersTab(): LinearLayout {
-        val prefs = PrefsHelper.prefs(this)
-        return panelColumn().apply {
-            addCategoryHeader(this, "Controller Port 1")
-            addSwitchPreference(
-                this,
-                "DualShock Analog Controller",
-                "Use Analog Controller (DualShock) instead of Digital Pad",
-                prefs.getBoolean(PrefsHelper.KEY_ANALOG_CONTROLLER, true)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_ANALOG_CONTROLLER, v).apply() }
-
-            addCategoryHeader(this, "Touchscreen Overlay")
-            addSwitchPreference(
-                this,
-                "Show On-Screen Touch Controls",
-                "Display virtual controller buttons during emulation",
-                prefs.getBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, true)
-            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, v).apply() }
-        }
-    }
+    // ---------------------------------------------------------------------------------------------
+    // Activity results
+    // ---------------------------------------------------------------------------------------------
 
     @Deprecated("Using Activity.onActivityResult to keep zero AndroidX dependencies")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -535,8 +807,10 @@ class SettingsActivity : Activity() {
                 val dest = File(File(filesDir, "bios").apply { mkdirs() }, fileName)
                 if (copyUriToFile(uri, dest)) {
                     PrefsHelper.prefs(this).edit().putString(PrefsHelper.KEY_BIOS_NAME, fileName).apply()
-                    biosSummaryView.text = "Installed: $fileName"
-                    Toast.makeText(this, "BIOS installed: $fileName", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "BIOS instalado: $fileName", Toast.LENGTH_SHORT).show()
+                    rebuildItems()
+                } else {
+                    Toast.makeText(this, "Falha ao copiar o BIOS", Toast.LENGTH_LONG).show()
                 }
             }
 
@@ -546,7 +820,9 @@ class SettingsActivity : Activity() {
                     val dirs = PrefsHelper.getGameDirs(this)
                     dirs.add(resolved)
                     PrefsHelper.setGameDirs(this, dirs)
-                    refreshGameDirsList()
+                    rebuildItems()
+                } else {
+                    Toast.makeText(this, "Não foi possível resolver o caminho", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -585,193 +861,4 @@ class SettingsActivity : Activity() {
             false
         }
     }
-
-    private fun panelColumn(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(0, dp(4), 0, dp(24))
-    }
-
-    private fun addCategoryHeader(parent: LinearLayout, title: String) {
-        parent.addView(TextView(this).apply {
-            text = title
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#58A6FF"))
-            setPadding(dp(16), dp(18), dp(16), dp(6))
-        })
-    }
-
-    private fun addSwitchPreference(
-        parent: LinearLayout,
-        title: String,
-        summary: String,
-        initialChecked: Boolean,
-        onChanged: (Boolean) -> Unit
-    ) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
-        val textCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, dp(12), 0)
-        }
-        textCol.addView(TextView(this).apply {
-            text = title
-            textSize = 16f
-            setTextColor(Color.WHITE)
-        })
-        textCol.addView(TextView(this).apply {
-            text = summary
-            textSize = 13f
-            setTextColor(Color.parseColor("#9BA3B0"))
-            setPadding(0, dp(2), 0, 0)
-        })
-        val toggle = Switch(this).apply {
-            isChecked = initialChecked
-            setOnCheckedChangeListener { _, isChecked -> onChanged(isChecked) }
-        }
-        row.setOnClickListener { toggle.isChecked = !toggle.isChecked }
-        row.addView(textCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        row.addView(toggle)
-        parent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        parent.addView(dividerView())
-    }
-
-    private fun addListPreference(
-        parent: LinearLayout,
-        title: String,
-        options: Array<String>,
-        currentIndex: Int,
-        onSelected: (Int) -> Unit
-    ) {
-        var selectedIdx = currentIndex.coerceIn(0, options.lastIndex)
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
-        val titleTv = TextView(this).apply {
-            text = title
-            textSize = 16f
-            setTextColor(Color.WHITE)
-        }
-        val valueTv = TextView(this).apply {
-            text = options[selectedIdx]
-            textSize = 13f
-            setTextColor(Color.parseColor("#58A6FF"))
-            setPadding(0, dp(2), 0, 0)
-        }
-        row.addView(titleTv)
-        row.addView(valueTv)
-        row.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle(title)
-                .setSingleChoiceItems(options, selectedIdx) { dialog, which ->
-                    selectedIdx = which
-                    valueTv.text = options[which]
-                    onSelected(which)
-                    dialog.dismiss()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-        parent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        parent.addView(dividerView())
-    }
-
-    private fun addSeekBarPreference(
-        parent: LinearLayout,
-        title: String,
-        summary: String,
-        min: Int,
-        max: Int,
-        current: Int,
-        unit: String,
-        onChanged: (Int) -> Unit
-    ) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleTv = TextView(this).apply {
-            text = title
-            textSize = 16f
-            setTextColor(Color.WHITE)
-        }
-        val badgeTv = TextView(this).apply {
-            text = "${current.coerceIn(min, max)}$unit"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#58A6FF"))
-        }
-        topRow.addView(titleTv, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        topRow.addView(badgeTv)
-
-        val seekBar = SeekBar(this).apply {
-            this.max = (max - min).coerceAtLeast(1)
-            progress = (current - min).coerceIn(0, this.max)
-            setPadding(0, dp(10), 0, dp(6))
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = min + progress
-                    badgeTv.text = "$value$unit"
-                    onChanged(value)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        val summaryTv = TextView(this).apply {
-            text = summary
-            textSize = 13f
-            setTextColor(Color.parseColor("#9BA3B0"))
-        }
-
-        row.addView(topRow)
-        row.addView(seekBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        row.addView(summaryTv)
-        parent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        parent.addView(dividerView())
-    }
-
-    private fun addActionPreference(
-        parent: LinearLayout,
-        title: String,
-        summary: String,
-        onClick: () -> Unit
-    ): TextView {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            setOnClickListener { onClick() }
-        }
-        val titleTv = TextView(this).apply {
-            text = title
-            textSize = 16f
-            setTextColor(Color.WHITE)
-        }
-        val summaryTv = TextView(this).apply {
-            text = summary
-            textSize = 13f
-            setTextColor(Color.parseColor("#9BA3B0"))
-            setPadding(0, dp(2), 0, 0)
-        }
-        row.addView(titleTv)
-        row.addView(summaryTv)
-        parent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        parent.addView(dividerView())
-        return summaryTv
-    }
-
-    private fun dividerView(): View = View(this).apply {
-        setBackgroundColor(Color.parseColor("#262B35"))
-        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1)
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

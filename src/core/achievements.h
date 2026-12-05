@@ -241,6 +241,9 @@ void OnAchievementsActiveChanged(bool active);
 /// Called whenever hardcore mode is toggled.
 void OnAchievementsHardcoreModeChanged(bool enabled);
 
+/// Called when an achievement/game completion notification should be shown to the user.
+void OnAchievementsNotification(std::string_view title, std::string_view message, std::string_view badge_url);
+
 #ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION
 
 /// Called when the RAIntegration menu changes.

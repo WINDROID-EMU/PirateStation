@@ -1031,6 +1031,11 @@ void Host::OnAchievementsHardcoreModeChanged(bool enabled)
   // noop
 }
 
+void Host::OnAchievementsNotification(std::string_view title, std::string_view message, std::string_view badge_url)
+{
+  // noop
+}
+
 #ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION
 
 void Host::OnRAIntegrationMenuChanged()

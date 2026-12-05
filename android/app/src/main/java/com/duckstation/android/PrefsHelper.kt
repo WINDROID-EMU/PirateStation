@@ -9,6 +9,8 @@ object PrefsHelper {
     const val PREFS_NAME = "duckstation_prefs"
 
     const val KEY_GAME_DIRS = "game_dirs"
+    const val KEY_COVER_URLS = "cover_urls"
+    const val KEY_COVER_URLS_SERIAL = "cover_urls_serial"
     const val KEY_BIOS_NAME = "bios_name"
     const val KEY_RENDERER = "renderer"
     const val KEY_AUDIO_BACKEND = "audio_backend"
@@ -28,11 +30,15 @@ object PrefsHelper {
     const val KEY_MEMCARD1 = "memcard1"
     const val KEY_MEMCARD2 = "memcard2"
     const val KEY_SHOW_TOUCH_CONTROLS = "show_touch_controls"
+    const val KEY_TEX_CACHE = "tex_cache"
     const val KEY_TEX_REPLACE_ENABLE = "tex_replace_enable"
     const val KEY_TEX_REPLACE_VRAM = "tex_replace_vram"
     const val KEY_TEX_PRELOAD = "tex_preload"
     const val KEY_TEX_DUMP = "tex_dump"
     const val KEY_TEX_DUMP_VRAM = "tex_dump_vram"
+    const val KEY_ACHIEVEMENTS_ENABLED = "achievements_enabled"
+    const val KEY_ACHIEVEMENTS_HARDCORE = "achievements_hardcore"
+    const val KEY_ACHIEVEMENTS_NOTIFICATIONS = "achievements_notifications"
 
     val RESOLUTION_SCALES = intArrayOf(1, 2, 3, 4, 5, 6, 8)
     val RESOLUTION_LABELS = arrayOf(
@@ -104,6 +110,16 @@ object PrefsHelper {
         val texPreload = p.getBoolean(KEY_TEX_PRELOAD, false)
         val texDump = p.getBoolean(KEY_TEX_DUMP, false)
         val texDumpVram = p.getBoolean(KEY_TEX_DUMP_VRAM, false)
+        // The texture cache is required for texture dumping/replacements. Default to enabled so the feature works out of
+        // the box, and keep it enabled while any texture feature is active.
+        val storedTextureCache = p.getBoolean(KEY_TEX_CACHE, true)
+        val textureFeaturesEnabled = texReplaceEnable || texReplaceVram || texPreload || texDump || texDumpVram
+        val enableTextureCache = storedTextureCache || textureFeaturesEnabled
+        if (enableTextureCache && !storedTextureCache)
+            p.edit().putBoolean(KEY_TEX_CACHE, true).apply()
+        val achievementsEnabled = p.getBoolean(KEY_ACHIEVEMENTS_ENABLED, false)
+        val achievementsHardcore = p.getBoolean(KEY_ACHIEVEMENTS_HARDCORE, false)
+        val achievementsNotifications = p.getBoolean(KEY_ACHIEVEMENTS_NOTIFICATIONS, true)
         val texturesDir = getTexturesDir(context)
 
         NativeLib.nativeSetRenderer(renderer)
@@ -127,7 +143,15 @@ object PrefsHelper {
             texPreload,
             texDump,
             texDumpVram,
+            enableTextureCache,
             texturesDir
+        )
+        NativeLib.nativeApplyAchievementSettings(
+            achievementsEnabled,
+            achievementsHardcore,
+            achievementsNotifications,
+            achievementsNotifications,
+            true
         )
     }
 }

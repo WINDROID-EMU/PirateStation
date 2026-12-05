@@ -312,7 +312,7 @@ class MainActivity : Activity() {
                 items.add(XmbItem("Controles", "Editor de botões virtuais e gamepad",
                     "PAD", Xmb.PS1_CIRCLE, iconAsset = Xmb.ICON_CONTROLLERS) { openSettings(9) })
                 items.add(XmbItem("Verificar Atualizações", "Versão atual: ${UpdateChecker.currentVersionLabel()}",
-                    "UPD", Xmb.ACCENT, iconAsset = Xmb.ICON_UPDATES) {
+                    "UPD", Xmb.ACCENT, iconAsset = Xmb.ICON_UPDATE_CHECK) {
                     UpdateChecker.checkForUpdates(this, manual = true)
                 })
                 items.add(XmbItem("Sobre", "PirateStation • Créditos e links",

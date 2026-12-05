@@ -1,13 +1,24 @@
 package com.duckstation.android
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.Window
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -274,70 +285,94 @@ object UpdateChecker {
             "A atualização instala por cima da versão atual, mantendo seus jogos, saves, memory cards e ajustes." +
             notes
 
-        AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Atualização Disponível")
-            .setMessage(message)
-            .setPositiveButton("Baixar e Atualizar") { _, _ ->
+        showXmbDialog(
+            activity = activity,
+            title = "Atualização Disponível",
+            message = message,
+            primaryLabel = "Baixar e Atualizar",
+            onPrimary = {
                 if (!activity.packageManager.canRequestPackageInstalls()) {
                     showInstallPermissionDialog(activity)
                 } else {
                     downloadAndInstall(activity, release)
                 }
-            }
-            .setNeutralButton("Abrir no GitHub") { _, _ ->
+            },
+            neutralLabel = "Abrir no GitHub",
+            onNeutral = {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))
                 activity.startActivity(intent)
-            }
-            .setNegativeButton("Depois", null)
-            .show()
+            },
+            secondaryLabel = "Depois"
+        )
     }
 
     private fun showInstallPermissionDialog(activity: Activity) {
-        AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Permissão Necessária")
-            .setMessage(
-                "Para atualizar o PirateStation sem apagar o app atual, habilite \"Permitir desta fonte\" nas configurações do Android e tente novamente."
-            )
-            .setPositiveButton("Abrir Configurações") { _, _ ->
+        showXmbDialog(
+            activity = activity,
+            title = "Permissão Necessária",
+            message = "Para atualizar o PirateStation sem apagar o app atual, habilite \"Permitir desta fonte\" nas configurações do Android e tente novamente.",
+            primaryLabel = "Abrir Configurações",
+            onPrimary = {
                 val intent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${activity.packageName}")
                 )
                 activity.startActivity(intent)
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+            },
+            secondaryLabel = "Cancelar"
+        )
     }
 
     private fun downloadAndInstall(activity: Activity, release: ReleaseInfo) {
         val density = activity.resources.displayMetrics.density
-        val pad = (20 * density).toInt()
+        val pad = (16 * density).toInt()
 
         val progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = release.apkSizeBytes <= 0L
             max = 100
             progress = 0
+            val track = GradientDrawable().apply {
+                cornerRadius = 4 * density
+                setColor(0x28FFFFFF)
+            }
+            val fill = ClipDrawable(
+                GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(0xFF74B9FF.toInt(), Color.WHITE)
+                ).apply { cornerRadius = 4 * density },
+                Gravity.START,
+                ClipDrawable.HORIZONTAL
+            )
+            progressDrawable = LayerDrawable(arrayOf(track, fill)).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
+            }
         }
         val statusText = TextView(activity).apply {
             text = "Conectando ao GitHub..."
             textSize = 13f
+            typeface = Xmb.regular(activity)
+            setTextColor(0xE6FFFFFF.toInt())
+            Xmb.shadow(this)
             gravity = Gravity.START
             setPadding(0, 0, 0, (10 * density).toInt())
         }
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, (12 * density).toInt(), pad, 0)
+            setPadding(0, (4 * density).toInt(), 0, (4 * density).toInt())
             addView(statusText)
-            addView(progressBar)
+            addView(progressBar, LinearLayout.LayoutParams(MATCH_PARENT, (8 * density).toInt()))
         }
 
         val cancelled = AtomicBoolean(false)
-        val dialog = AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Baixando Atualização")
-            .setView(container)
-            .setCancelable(false)
-            .setNegativeButton("Cancelar") { _, _ -> cancelled.set(true) }
-            .show()
+        val dialog = showXmbDialog(
+            activity = activity,
+            title = "Baixando Atualização",
+            customContent = container,
+            cancelable = false,
+            secondaryLabel = "Cancelar",
+            onSecondary = { cancelled.set(true) }
+        )
 
         Thread {
             try {
@@ -474,10 +509,154 @@ object UpdateChecker {
     }
 
     private fun showMessage(activity: Activity, title: String, message: String) {
-        AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton("OK", null)
-            .show()
+        showXmbDialog(
+            activity = activity,
+            title = title,
+            message = message,
+            primaryLabel = "OK"
+        )
+    }
+
+    private fun showXmbDialog(
+        activity: Activity,
+        title: String,
+        message: String? = null,
+        customContent: View? = null,
+        cancelable: Boolean = true,
+        primaryLabel: String? = null,
+        onPrimary: (() -> Unit)? = null,
+        neutralLabel: String? = null,
+        onNeutral: (() -> Unit)? = null,
+        secondaryLabel: String? = null,
+        onSecondary: (() -> Unit)? = null
+    ): Dialog {
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCancelable(cancelable)
+        dialog.setCanceledOnTouchOutside(cancelable)
+
+        val d = activity.resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * d).toInt()
+
+        val cardBg = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xEB0E2244.toInt(), 0xEB060F22.toInt())
+        ).apply {
+            cornerRadius = dp(10f).toFloat()
+            setStroke(dp(1f).coerceAtLeast(1), 0x80FFFFFF.toInt())
+        }
+
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            setPadding(dp(20f), dp(16f), dp(20f), dp(16f))
+            elevation = dp(16f).toFloat()
+        }
+
+        // Header: XMB update icon + title
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        XmbGlyphs.bitmap(activity, Xmb.ICON_UPDATE_CHECK)?.let { bmp ->
+            header.addView(ImageView(activity).apply {
+                setImageBitmap(bmp)
+                layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f)).apply {
+                    rightMargin = dp(10f)
+                }
+            })
+        }
+        header.addView(TextView(activity).apply {
+            text = title
+            textSize = 17f
+            typeface = Xmb.bold(activity)
+            setTextColor(Color.WHITE)
+            Xmb.shadow(this)
+        })
+        card.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // Thin XMB glowing divider
+        card.addView(View(activity).apply {
+            setBackgroundColor(0x38FFFFFF)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(1f).coerceAtLeast(1)).apply {
+            topMargin = dp(10f)
+            bottomMargin = dp(12f)
+        })
+
+        // Body
+        if (message != null) {
+            val scroll = ScrollView(activity)
+            val msgView = TextView(activity).apply {
+                text = message
+                textSize = 13.5f
+                lineHeight = dp(19f)
+                typeface = Xmb.regular(activity)
+                setTextColor(0xE6FFFFFF.toInt())
+                Xmb.shadow(this)
+            }
+            scroll.addView(msgView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            val maxBodyH = (activity.resources.displayMetrics.heightPixels * 0.45f).toInt()
+            card.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                if (message.length > 260) height = maxBodyH
+            })
+        }
+        if (customContent != null) {
+            card.addView(customContent, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+
+        // Action buttons
+        val buttonsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16f), 0, 0)
+        }
+
+        fun addButton(label: String, primary: Boolean, action: (() -> Unit)?) {
+            val btnBg = GradientDrawable().apply {
+                cornerRadius = dp(6f).toFloat()
+                setColor(if (primary) 0x38FFFFFF else 0x16FFFFFF)
+                setStroke(dp(1f).coerceAtLeast(1), if (primary) Color.WHITE else 0x55FFFFFF)
+            }
+            val btn = TextView(activity).apply {
+                text = label
+                textSize = 13f
+                typeface = if (primary) Xmb.bold(activity) else Xmb.regular(activity)
+                setTextColor(if (primary) Color.WHITE else 0xDDFFFFFF.toInt())
+                Xmb.shadow(this)
+                background = btnBg
+                gravity = Gravity.CENTER
+                setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    XmbSound.select(activity)
+                    dialog.dismiss()
+                    action?.invoke()
+                }
+            }
+            buttonsRow.addView(btn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                leftMargin = dp(10f)
+            })
+        }
+
+        if (neutralLabel != null)
+            addButton(neutralLabel, primary = false, action = onNeutral)
+        if (secondaryLabel != null)
+            addButton(secondaryLabel, primary = false, action = onSecondary)
+        if (primaryLabel != null)
+            addButton(primaryLabel, primary = true, action = onPrimary)
+
+        card.addView(buttonsRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val width = (activity.resources.displayMetrics.widthPixels * 0.62f).toInt()
+            .coerceIn(dp(320f), dp(540f))
+        dialog.setContentView(card, LinearLayout.LayoutParams(width, WRAP_CONTENT))
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.62f)
+            setLayout(width, WRAP_CONTENT)
+        }
+        dialog.show()
+        return dialog
     }
 }

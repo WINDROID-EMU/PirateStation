@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -20,9 +21,12 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -52,7 +56,11 @@ class MainActivity : Activity() {
         val region: String,
         val path: String,
         val fileSizeBytes: Long,
-        val coverPath: String? = null
+        val coverPath: String? = null,
+        val achievementsGameId: Int = 0,
+        val numAchievements: Int = 0,
+        val unlockedAchievements: Int = 0,
+        val unlockedAchievementsHc: Int = 0
     )
 
     private lateinit var categoryBar: XmbCategoryBar
@@ -281,6 +289,14 @@ class MainActivity : Activity() {
                     iconAsset = Xmb.ICON_ACHIEVEMENTS) {
                     showAchievementsStatusDialog()
                 })
+                items.add(XmbItem(
+                    "Conquistas da Biblioteca",
+                    libraryAchievementsSummaryText(),
+                    "LIB", Xmb.PS1_YELLOW,
+                    iconAsset = Xmb.ICON_ACHIEVEMENTS
+                ) {
+                    showLibraryAchievementsDialog(forceRefresh = false)
+                })
                 items.add(XmbItem("Abrir Ajustes de Conquistas", "Login, hardcore e notificações",
                     "SET", Color.WHITE, iconAsset = Xmb.ICON_UI) { openSettings(6) })
                 items.add(XmbItem("Atualizar Status da Conta", "Recarregar dados do RetroAchievements",
@@ -497,6 +513,299 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun libraryAchievementsSummaryText(): String {
+        if (allGames.isEmpty())
+            return "Nenhum jogo na biblioteca"
+        val withAch = allGames.filter { it.achievementsGameId > 0 || it.numAchievements > 0 }
+        if (withAch.isEmpty())
+            return "Toque para carregar as conquistas dos ${allGames.size} jogos"
+        val total = withAch.sumOf { it.numAchievements }
+        val unlocked = withAch.sumOf { it.unlockedAchievements }
+        return "${withAch.size} jogos com conquistas • $unlocked/$total desbloqueadas"
+    }
+
+    private fun showLibraryAchievementsDialog(forceRefresh: Boolean) {
+        val state = try {
+            NativeLib.nativeGetAchievementsState()
+        } catch (_: Throwable) {
+            emptyArray()
+        }
+        val loggedIn = state.size >= 3 && state[2] == "1"
+        if (!loggedIn) {
+            XmbDialog.show(
+                activity = this,
+                title = "Conquistas da Biblioteca",
+                iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                message = "Entre na sua conta do RetroAchievements nos Ajustes para ver as conquistas e o progresso dos jogos da sua biblioteca.",
+                primaryLabel = "Abrir Ajustes",
+                onPrimary = { openSettings(6) },
+                secondaryLabel = "Fechar"
+            )
+            return
+        }
+
+        val hasData = allGames.any { it.achievementsGameId > 0 || it.numAchievements > 0 }
+        if (forceRefresh || (!hasData && allGames.isNotEmpty())) {
+            val loadingDialog = XmbDialog.show(
+                activity = this,
+                title = "Conquistas da Biblioteca",
+                iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                message = "Sincronizando conquistas dos jogos da biblioteca com o RetroAchievements...",
+                cancelable = false
+            )
+            val dirs = PrefsHelper.getGameDirs(this).toTypedArray()
+            Thread {
+                NativeLib.nativeRefreshAchievementsProgress()
+                val rawEntries = if (dirs.isNotEmpty()) NativeLib.nativeScanGames(dirs, false) else emptyArray()
+                val parsed = parseGameEntries(rawEntries)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed)
+                        return@runOnUiThread
+                    if (loadingDialog.isShowing)
+                        loadingDialog.dismiss()
+                    if (parsed.isNotEmpty()) {
+                        allGames.clear()
+                        allGames.addAll(parsed)
+                        rebuildItems()
+                    }
+                    presentLibraryAchievementsList()
+                }
+            }.start()
+        } else {
+            presentLibraryAchievementsList()
+        }
+    }
+
+    private fun presentLibraryAchievementsList() {
+        val gamesWithAch = allGames
+            .filter { it.achievementsGameId > 0 || it.numAchievements > 0 }
+            .sortedWith(compareByDescending<GameEntry> { it.unlockedAchievements }.thenBy { it.title.lowercase(Locale.ROOT) })
+
+        if (gamesWithAch.isEmpty()) {
+            XmbDialog.show(
+                activity = this,
+                title = "Conquistas da Biblioteca",
+                iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                message = if (allGames.isEmpty()) {
+                    "Nenhum jogo encontrado na sua biblioteca. Adicione uma pasta de jogos na aba Sistema."
+                } else {
+                    "Nenhum dos ${allGames.size} jogos da biblioteca possui conquistas registradas no RetroAchievements para a sua conta."
+                },
+                primaryLabel = "Atualizar",
+                onPrimary = { showLibraryAchievementsDialog(forceRefresh = true) },
+                secondaryLabel = "Fechar"
+            )
+            return
+        }
+
+        val listLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        gamesWithAch.forEachIndexed { idx, game ->
+            val pct = if (game.numAchievements > 0) (game.unlockedAchievements * 100) / game.numAchievements else 0
+            val rowBg = GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+                setColor(0x18FFFFFF)
+                setStroke(dp(1).coerceAtLeast(1), 0x38FFFFFF)
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rowBg
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    XmbSound.select(this@MainActivity)
+                    showGameAchievementsDialog(game)
+                }
+            }
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            textCol.addView(TextView(this).apply {
+                text = game.title
+                textSize = 14f
+                typeface = Xmb.bold(this@MainActivity)
+                setTextColor(Color.WHITE)
+                Xmb.shadow(this)
+            })
+            val hcSuffix = if (game.unlockedAchievementsHc > 0) " • ${game.unlockedAchievementsHc} HC" else ""
+            textCol.addView(TextView(this).apply {
+                text = "${game.serial} • ${game.unlockedAchievements}/${game.numAchievements} conquistas ($pct%)$hcSuffix"
+                textSize = 12f
+                typeface = Xmb.regular(this@MainActivity)
+                setTextColor(if (game.unlockedAchievements > 0) Xmb.PS1_YELLOW else 0xBBFFFFFF.toInt())
+                Xmb.shadow(this)
+            })
+            row.addView(textCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+            row.addView(TextView(this).apply {
+                text = "›"
+                textSize = 18f
+                typeface = Xmb.bold(this@MainActivity)
+                setTextColor(0xAAFFFFFF.toInt())
+                setPadding(dp(8), 0, 0, 0)
+            })
+
+            listLayout.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                if (idx > 0) topMargin = dp(6)
+            })
+        }
+
+        val scroll = ScrollView(this).apply {
+            addView(listLayout, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+
+        val total = gamesWithAch.sumOf { it.numAchievements }
+        val unlocked = gamesWithAch.sumOf { it.unlockedAchievements }
+        XmbDialog.show(
+            activity = this,
+            title = "Conquistas da Biblioteca ($unlocked/$total)",
+            iconAsset = Xmb.ICON_ACHIEVEMENTS,
+            customContent = scroll,
+            neutralLabel = "Atualizar",
+            onNeutral = { showLibraryAchievementsDialog(forceRefresh = true) },
+            primaryLabel = "Fechar"
+        )
+    }
+
+    private fun showGameAchievementsDialog(game: GameEntry) {
+        val loadingDialog = XmbDialog.show(
+            activity = this,
+            title = game.title,
+            iconAsset = Xmb.ICON_ACHIEVEMENTS,
+            message = "Carregando conquistas...",
+            cancelable = true
+        )
+
+        Thread {
+            val rawList = try {
+                NativeLib.nativeGetGameAchievements(game.achievementsGameId)
+            } catch (_: Throwable) {
+                emptyArray()
+            }
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed)
+                    return@runOnUiThread
+                if (loadingDialog.isShowing)
+                    loadingDialog.dismiss()
+
+                if (rawList.isEmpty()) {
+                    XmbDialog.show(
+                        activity = this,
+                        title = game.title,
+                        iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                        message = "Não foi possível carregar as conquistas deste jogo. Verifique sua conexão.",
+                        primaryLabel = "OK"
+                    )
+                    return@runOnUiThread
+                }
+
+                val parsed = rawList.mapNotNull { json ->
+                    try {
+                        JSONObject(json)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }.sortedByDescending { it.optBoolean("unlocked", false) }
+
+                val layout = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+
+                var unlockedCount = 0
+                var pointsUnlocked = 0
+                var pointsTotal = 0
+                for (ach in parsed) {
+                    val unlocked = ach.optBoolean("unlocked", false)
+                    val pts = ach.optInt("points", 0)
+                    pointsTotal += pts
+                    if (unlocked) {
+                        unlockedCount++
+                        pointsUnlocked += pts
+                    }
+                }
+
+                layout.addView(TextView(this).apply {
+                    text = "$unlockedCount/${parsed.size} conquistas • $pointsUnlocked/$pointsTotal pontos"
+                    textSize = 13f
+                    typeface = Xmb.bold(this@MainActivity)
+                    setTextColor(Xmb.PS1_YELLOW)
+                    Xmb.shadow(this)
+                    setPadding(0, 0, 0, dp(8))
+                })
+
+                parsed.forEachIndexed { idx, ach ->
+                    val unlocked = ach.optBoolean("unlocked", false)
+                    val title = ach.optString("title", "")
+                    val desc = ach.optString("description", "")
+                    val pts = ach.optInt("points", 0)
+                    val badgeUrl = ach.optString("badge_url", "")
+
+                    val rowBg = GradientDrawable().apply {
+                        cornerRadius = dp(6).toFloat()
+                        setColor(if (unlocked) 0x28FFFFFF else 0x10FFFFFF)
+                        setStroke(dp(1).coerceAtLeast(1), if (unlocked) Xmb.PS1_YELLOW else 0x28FFFFFF)
+                    }
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = rowBg
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                    }
+                    val badge = ImageView(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                            rightMargin = dp(10)
+                        }
+                    }
+                    AchievementBadges.load(badgeUrl, badge)
+                    row.addView(badge)
+
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                    col.addView(TextView(this).apply {
+                        text = "$title ($pts pts)"
+                        textSize = 13.5f
+                        typeface = Xmb.bold(this@MainActivity)
+                        setTextColor(if (unlocked) Color.WHITE else 0xAAFFFFFF.toInt())
+                        Xmb.shadow(this)
+                    })
+                    if (desc.isNotEmpty()) {
+                        col.addView(TextView(this).apply {
+                            text = desc
+                            textSize = 12f
+                            typeface = Xmb.regular(this@MainActivity)
+                            setTextColor(if (unlocked) 0xDDFFFFFF.toInt() else 0x88FFFFFF.toInt())
+                            Xmb.shadow(this)
+                        })
+                    }
+                    row.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+                    layout.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                        if (idx > 0) topMargin = dp(6)
+                    })
+                }
+
+                val scroll = ScrollView(this).apply {
+                    addView(layout, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                }
+
+                XmbDialog.show(
+                    activity = this,
+                    title = game.title,
+                    iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                    customContent = scroll,
+                    primaryLabel = "Fechar"
+                )
+            }
+        }.start()
+    }
+
     private fun openSettings(category: Int = 0) {
         startActivity(
             Intent(this, SettingsActivity::class.java)
@@ -609,21 +918,7 @@ class MainActivity : Activity() {
         val dirArray = dirs.toTypedArray()
         Thread {
             val rawEntries = NativeLib.nativeScanGames(dirArray, invalidateCache)
-            val parsed = rawEntries.mapNotNull { line ->
-                val parts = line.split('\t')
-                if (parts.size >= 5) {
-                    GameEntry(
-                        title = parts[0].ifEmpty { File(parts[3]).nameWithoutExtension },
-                        serial = parts[1].ifEmpty { "UNKNOWN" },
-                        region = parts[2].ifEmpty { "Other" },
-                        path = parts[3],
-                        fileSizeBytes = parts[4].toLongOrNull() ?: 0L,
-                        coverPath = parts.getOrNull(5)?.takeIf { it.isNotEmpty() }
-                    )
-                } else {
-                    null
-                }
-            }.sortedBy { it.title.lowercase(Locale.ROOT) }
+            val parsed = parseGameEntries(rawEntries)
 
             runOnUiThread {
                 allGames.clear()
@@ -632,6 +927,28 @@ class MainActivity : Activity() {
                 fetchMissingCovers(parsed)
             }
         }.start()
+    }
+
+    private fun parseGameEntries(rawEntries: Array<String>): List<GameEntry> {
+        return rawEntries.mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size >= 5) {
+                GameEntry(
+                    title = parts[0].ifEmpty { File(parts[3]).nameWithoutExtension },
+                    serial = parts[1].ifEmpty { "UNKNOWN" },
+                    region = parts[2].ifEmpty { "Other" },
+                    path = parts[3],
+                    fileSizeBytes = parts[4].toLongOrNull() ?: 0L,
+                    coverPath = parts.getOrNull(5)?.takeIf { it.isNotEmpty() },
+                    achievementsGameId = parts.getOrNull(6)?.toIntOrNull() ?: 0,
+                    numAchievements = parts.getOrNull(7)?.toIntOrNull() ?: 0,
+                    unlockedAchievements = parts.getOrNull(8)?.toIntOrNull() ?: 0,
+                    unlockedAchievementsHc = parts.getOrNull(9)?.toIntOrNull() ?: 0
+                )
+            } else {
+                null
+            }
+        }.sortedBy { it.title.lowercase(Locale.ROOT) }
     }
 
     private fun resolveTreeUriToPath(treeUri: Uri): String? {

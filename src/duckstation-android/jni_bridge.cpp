@@ -528,6 +528,20 @@ JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeGetA
   return StdStringVectorToJStringArray(env, AndroidHost::GetAchievementList());
 }
 
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeRefreshAchievementsProgress(JNIEnv* /*env*/,
+                                                                                                    jobject /*thiz*/)
+{
+  return AndroidHost::RefreshAchievementsProgress() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeGetGameAchievements(JNIEnv* env,
+                                                                                                jobject /*thiz*/,
+                                                                                                jint game_id)
+{
+  return StdStringVectorToJStringArray(
+    env, AndroidHost::GetGameAchievements(static_cast<u32>(game_id > 0 ? game_id : 0)));
+}
+
 JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativePollAchievementNotifications(
   JNIEnv* env, jobject /*thiz*/)
 {

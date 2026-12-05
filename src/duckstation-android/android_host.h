@@ -136,6 +136,12 @@ std::vector<std::string> GetAchievementState();
 /// Returns the current game's achievements as a JSON object per entry.
 std::vector<std::string> GetAchievementList();
 
+/// Refreshes RetroAchievements progress database for all games in the library.
+bool RefreshAchievementsProgress();
+
+/// Fetches achievements and user unlock status for a specific RetroAchievements game ID.
+std::vector<std::string> GetGameAchievements(u32 game_id);
+
 /// Returns and clears pending achievement notifications (JSON objects with title/message/badge_url).
 std::vector<std::string> PollAchievementNotifications();
 

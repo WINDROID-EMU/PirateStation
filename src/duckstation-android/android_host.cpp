@@ -42,7 +42,13 @@
 #include "common/layered_settings_interface.h"
 #include "common/log.h"
 #include "common/path.h"
+#include "common/progress_callback.h"
 #include "common/settings_interface.h"
+
+#include <rc_api_runtime.h>
+#include <rc_api_user.h>
+#include <rc_client.h>
+#include <unordered_set>
 #include "common/string_util.h"
 #include "common/threading.h"
 #include "common/time_helpers.h"
@@ -955,6 +961,14 @@ std::vector<std::string> ScanGameDirectories(const std::vector<std::string>& dir
     formatted.push_back('\t');
     formatted.append(GameList::GetCoverImagePath(entry.path, entry.serial, entry.GetSaveTitle(),
                                                  entry.has_custom_title));
+    formatted.push_back('\t');
+    formatted.append(std::to_string(entry.achievements_game_id));
+    formatted.push_back('\t');
+    formatted.append(std::to_string(entry.num_achievements));
+    formatted.push_back('\t');
+    formatted.append(std::to_string(entry.unlocked_achievements));
+    formatted.push_back('\t');
+    formatted.append(std::to_string(entry.unlocked_achievements_hc));
     results.push_back(std::move(formatted));
   }
 
@@ -1224,6 +1238,146 @@ std::vector<std::string> GetAchievementList()
   }
 
   rc_client_destroy_achievement_list(list);
+  return result;
+}
+
+static bool ExecuteRcApiRequest(const rc_api_request_t& req, std::string* out_body)
+{
+  const int owner_tag = 0;
+  s32 status = 0;
+  std::string body;
+
+  auto callback = [&status, &body](s32 status_code, std::string_view /*error_message*/,
+                                   std::string_view /*content_type*/, HTTPDownloader::RequestData data) {
+    status = status_code;
+    if (!data.empty())
+      body.assign(reinterpret_cast<const char*>(data.data()), data.size());
+  };
+
+  if (req.post_data && req.post_data[0] != '\0')
+    HTTPDownloader::CreatePostRequest(req.url, req.post_data, &owner_tag, std::move(callback));
+  else
+    HTTPDownloader::CreateRequest(req.url, &owner_tag, std::move(callback));
+
+  HTTPDownloader::WaitForAllRequestsFromOwner(&owner_tag);
+  if (status < 200 || status >= 300 || body.empty())
+    return false;
+
+  *out_body = std::move(body);
+  return true;
+}
+
+bool RefreshAchievementsProgress()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return false;
+  Error err;
+  return Achievements::RefreshAllProgressDatabase(ProgressCallback::NullProgressCallback, &err);
+}
+
+std::vector<std::string> GetGameAchievements(u32 game_id)
+{
+  std::vector<std::string> result;
+  if (game_id == 0)
+    return result;
+
+  std::string username;
+  std::string api_token;
+  {
+    const auto lock = Achievements::GetLock();
+    rc_client_t* const client = Achievements::GetClient();
+    if (!client)
+      return result;
+    const rc_client_user_t* const user = rc_client_get_user_info(client);
+    if (!user || !user->username || !user->token)
+      return result;
+    username = user->username;
+    api_token = user->token;
+  }
+
+  rc_api_fetch_game_data_request_t game_params = {};
+  game_params.username = username.c_str();
+  game_params.api_token = api_token.c_str();
+  game_params.game_id = game_id;
+
+  rc_api_request_t game_req = {};
+  if (rc_api_init_fetch_game_data_request(&game_req, &game_params) != RC_OK)
+  {
+    rc_api_destroy_request(&game_req);
+    return result;
+  }
+
+  std::string game_body;
+  const bool game_ok = ExecuteRcApiRequest(game_req, &game_body);
+  rc_api_destroy_request(&game_req);
+  if (!game_ok)
+    return result;
+
+  rc_api_fetch_game_data_response_t game_resp = {};
+  if (rc_api_process_fetch_game_data_response(&game_resp, game_body.c_str()) != RC_OK || !game_resp.response.succeeded)
+  {
+    rc_api_destroy_fetch_game_data_response(&game_resp);
+    return result;
+  }
+
+  std::unordered_set<u32> unlocked_ids;
+  rc_api_fetch_user_unlocks_request_t unlock_params = {};
+  unlock_params.username = username.c_str();
+  unlock_params.api_token = api_token.c_str();
+  unlock_params.game_id = game_id;
+  unlock_params.hardcore = 0;
+
+  rc_api_request_t unlock_req = {};
+  if (rc_api_init_fetch_user_unlocks_request(&unlock_req, &unlock_params) == RC_OK)
+  {
+    std::string unlock_body;
+    if (ExecuteRcApiRequest(unlock_req, &unlock_body))
+    {
+      rc_api_fetch_user_unlocks_response_t unlock_resp = {};
+      if (rc_api_process_fetch_user_unlocks_response(&unlock_resp, unlock_body.c_str()) == RC_OK &&
+          unlock_resp.response.succeeded)
+      {
+        for (u32 i = 0; i < unlock_resp.num_achievement_ids; i++)
+          unlocked_ids.insert(unlock_resp.achievement_ids[i]);
+      }
+      rc_api_destroy_fetch_user_unlocks_response(&unlock_resp);
+    }
+  }
+  rc_api_destroy_request(&unlock_req);
+
+  result.reserve(game_resp.num_achievements);
+  for (u32 i = 0; i < game_resp.num_achievements; i++)
+  {
+    const rc_api_achievement_definition_t& ach = game_resp.achievements[i];
+    const bool unlocked = unlocked_ids.count(ach.id) > 0;
+    const char* badge = unlocked ? (ach.badge_url ? ach.badge_url : "") :
+                                   (ach.badge_locked_url ? ach.badge_locked_url : (ach.badge_url ? ach.badge_url : ""));
+
+    std::string json;
+    json.reserve(256);
+    json.append("{\"id\":");
+    json.append(std::to_string(ach.id));
+    json.append(",\"title\":\"");
+    json.append(JsonEscape(ach.title ? ach.title : ""));
+    json.append("\",\"description\":\"");
+    json.append(JsonEscape(ach.description ? ach.description : ""));
+    json.append("\",\"points\":");
+    json.append(std::to_string(ach.points));
+    json.append(",\"unlocked\":");
+    json.append(unlocked ? "true" : "false");
+    json.append(",\"rarity\":");
+    json.append(std::to_string(ach.rarity));
+    json.append(",\"type\":");
+    json.append(std::to_string(ach.type));
+    json.append(",\"category\":");
+    json.append(std::to_string(ach.category));
+    json.append(",\"badge_url\":\"");
+    json.append(JsonEscape(badge));
+    json.append("\"}");
+    result.push_back(std::move(json));
+  }
+
+  rc_api_destroy_fetch_game_data_response(&game_resp);
   return result;
 }
 

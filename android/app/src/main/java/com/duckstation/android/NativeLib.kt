@@ -110,5 +110,7 @@ object NativeLib {
     external fun nativeAchievementsLogout()
     external fun nativeGetAchievementsState(): Array<String>
     external fun nativeGetAchievementsList(): Array<String>
+    external fun nativeRefreshAchievementsProgress(): Boolean
+    external fun nativeGetGameAchievements(gameId: Int): Array<String>
     external fun nativePollAchievementNotifications(): Array<String>
 }

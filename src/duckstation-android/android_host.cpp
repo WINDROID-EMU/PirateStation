@@ -1,0 +1,1101 @@
+// SPDX-FileCopyrightText: 2019-2026 Connor McLaughlin <stenzek@gmail.com>
+// SPDX-License-Identifier: CC-BY-NC-ND-4.0
+
+#include "android_host.h"
+
+#include "core/achievements.h"
+#include "core/analog_controller.h"
+#include "core/bus.h"
+#include "core/controller.h"
+#include "core/core.h"
+#include "core/core_private.h"
+#include "core/cpu_core.h"
+#include "core/fullscreenui.h"
+#include "core/fullscreenui_widgets.h"
+#include "core/game_list.h"
+#include "core/gpu_backend.h"
+#include "core/host.h"
+#include "core/pad.h"
+#include "core/performance_counters.h"
+#include "core/settings.h"
+#include "core/system.h"
+#include "core/system_private.h"
+#include "core/video_presenter.h"
+#include "core/video_thread.h"
+#include "core/video_thread_private.h"
+
+#include "util/audio_stream.h"
+#include "util/http_downloader.h"
+#include "util/imgui_manager.h"
+#include "util/input_manager.h"
+#include "util/input_manager_private.h"
+#include "util/translation.h"
+#include "util/window_info.h"
+
+#include "common/assert.h"
+#include "common/crash_handler.h"
+#include "common/error.h"
+#include "common/file_system.h"
+#include "common/log.h"
+#include "common/path.h"
+#include "common/settings_interface.h"
+#include "common/string_util.h"
+#include "common/threading.h"
+#include "common/time_helpers.h"
+#include "common/timer.h"
+
+#include <android/log.h>
+#include <android/native_window.h>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+LOG_CHANNEL(Host);
+
+namespace AndroidHost {
+
+namespace {
+
+constexpr const char* LOG_TAG = "DuckStation";
+
+struct State
+{
+  std::mutex core_thread_mutex;
+  std::condition_variable core_thread_cv;
+  std::deque<MoveOnlyFunction<void()>> core_thread_events;
+  std::thread core_thread;
+  Threading::ThreadHandle core_thread_handle;
+  std::atomic_bool initialized{false};
+  std::atomic_bool shutdown_requested{false};
+
+  std::mutex surface_mutex;
+  ANativeWindow* window = nullptr;
+  int surface_width = 0;
+  int surface_height = 0;
+
+  AudioBackend audio_backend = AudioBackend::Cubeb;
+  GPURenderer gpu_renderer = GPURenderer::HardwareOpenGL;
+
+  int resolution_scale = 1;
+  int texture_filter_index = 0;
+  bool pgxp = false;
+  bool widescreen_hack = false;
+  int aspect_ratio_index = 0;
+  bool true_color = true;
+  bool show_fps = false;
+  bool show_speed = false;
+  int audio_volume = 100;
+  bool audio_muted = false;
+  bool fast_boot = false;
+  bool analog_controller = true;
+  int console_region = 0;
+  int cpu_mode = 2;
+  int memcard1_type = 2;
+  int memcard2_type = 0;
+};
+
+State s_state;
+
+void CoreThreadMain()
+{
+  s_state.core_thread_handle = Threading::ThreadHandle::GetForCallingThread();
+
+  Error error;
+  if (!Core::CoreThreadInitialize(&error))
+  {
+    __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "CoreThreadInitialize failed: %s",
+                        error.GetDescription().c_str());
+    s_state.core_thread_handle = {};
+    return;
+  }
+
+  while (!s_state.shutdown_requested.load(std::memory_order_acquire))
+  {
+    Host::PumpMessagesOnCoreThread(0);
+
+    if (System::IsRunning())
+    {
+      System::Execute();
+      continue;
+    }
+
+    if (!VideoThread::IsUsingThread() && VideoThread::IsRunningIdle())
+    {
+      VideoThread::DoRunIdle();
+      continue;
+    }
+
+    std::unique_lock lock(s_state.core_thread_mutex);
+    if (s_state.core_thread_events.empty() && !s_state.shutdown_requested.load(std::memory_order_acquire) &&
+        !System::IsRunning())
+    {
+      s_state.core_thread_cv.wait_for(lock, std::chrono::milliseconds(16));
+    }
+  }
+
+  if (System::IsValid())
+    System::ShutdownSystem(false);
+
+  Host::PumpMessagesOnCoreThread(0);
+  Core::CoreThreadShutdown();
+  s_state.core_thread_handle = {};
+}
+
+void ApplyDefaultSettings()
+{
+  const auto lock = Core::GetSettingsLock();
+  SettingsInterface* si = Core::GetBaseSettingsLayer();
+  if (!si)
+    return;
+
+  si->SetStringValue(Settings::GPU_SECTION_NAME, "Renderer", Settings::GetRendererName(s_state.gpu_renderer));
+  si->SetIntValue(Settings::GPU_SECTION_NAME, "ResolutionScale", s_state.resolution_scale);
+  static constexpr const char* TEXTURE_FILTERS[] = {"Nearest", "Bilinear", "SharpBilinear", "xBR"};
+  const int tf_idx = std::clamp(s_state.texture_filter_index, 0, 3);
+  si->SetStringValue(Settings::GPU_SECTION_NAME, "TextureFilter", TEXTURE_FILTERS[tf_idx]);
+  si->SetBoolValue(Settings::GPU_SECTION_NAME, "PGXPEnable", s_state.pgxp);
+  si->SetBoolValue(Settings::GPU_SECTION_NAME, "WidescreenHack", s_state.widescreen_hack);
+  si->SetBoolValue(Settings::GPU_SECTION_NAME, "TrueColor", s_state.true_color);
+
+  static constexpr const char* ASPECT_RATIOS[] = {"Auto (Game Native)", "4:3", "16:9", "Match Window"};
+  const int ar_idx = std::clamp(s_state.aspect_ratio_index, 0, 3);
+  si->SetStringValue(Settings::DISPLAY_SECTION_NAME, "AspectRatio", ASPECT_RATIOS[ar_idx]);
+  si->SetBoolValue(Settings::DISPLAY_SECTION_NAME, "ShowFPS", s_state.show_fps);
+  si->SetBoolValue(Settings::DISPLAY_SECTION_NAME, "ShowSpeed", s_state.show_speed);
+
+  si->SetStringValue(Settings::AUDIO_SECTION_NAME, "Backend", AudioStream::GetBackendName(s_state.audio_backend));
+  si->SetIntValue(Settings::AUDIO_SECTION_NAME, "OutputVolume", std::clamp(s_state.audio_volume, 0, 100));
+  si->SetBoolValue(Settings::AUDIO_SECTION_NAME, "OutputMuted", s_state.audio_muted);
+
+  const ControllerType ctrl_type = s_state.analog_controller ? ControllerType::AnalogController : ControllerType::DigitalController;
+  si->SetStringValue(Controller::GetSettingsSection(0).c_str(), "Type",
+                     Controller::GetControllerInfo(ctrl_type).name);
+  si->SetStringValue(Controller::GetSettingsSection(1).c_str(), "Type",
+                     Controller::GetControllerInfo(ControllerType::None).name);
+
+  si->SetStringValue(Settings::CONSOLE_SECTION_NAME, "Region",
+                     Settings::GetConsoleRegionName(static_cast<ConsoleRegion>(s_state.console_region)));
+  si->SetStringValue(Settings::CPU_SECTION_NAME, "ExecutionMode",
+                     Settings::GetCPUExecutionModeName(static_cast<CPUExecutionMode>(s_state.cpu_mode)));
+  si->SetStringValue(Settings::MEMORY_CARDS_SECTION_NAME, "Card1Type",
+                     Settings::GetMemoryCardTypeName(static_cast<MemoryCardType>(s_state.memcard1_type)));
+  si->SetStringValue(Settings::MEMORY_CARDS_SECTION_NAME, "Card2Type",
+                     Settings::GetMemoryCardTypeName(static_cast<MemoryCardType>(s_state.memcard2_type)));
+  si->SetStringValue(Settings::CONTROLLER_PORTS_SECTION_NAME, "MultitapMode",
+                     Settings::GetMultitapModeName(MultitapMode::Disabled));
+  si->SetBoolValue(Settings::BIOS_SECTION_NAME, "PatchFastBoot", s_state.fast_boot);
+  si->SetBoolValue(Settings::LOGGING_SECTION_NAME, "LogToConsole", true);
+  si->SetStringValue(Settings::LOGGING_SECTION_NAME, "LogLevel", Settings::GetLogLevelName(Log::Level::Info));
+}
+
+} // namespace
+
+bool Initialize(const std::string& data_dir)
+{
+  if (s_state.initialized.load(std::memory_order_acquire))
+    return true;
+
+  CrashHandler::Install(&Bus::CleanupMemoryMap);
+
+  Error error;
+  if (!Core::PerformEarlyHardwareChecks(&error))
+  {
+    __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "PerformEarlyHardwareChecks failed: %s",
+                        error.GetDescription().c_str());
+    return false;
+  }
+
+  EmuFolders::AppRoot = data_dir;
+  EmuFolders::DataRoot = data_dir;
+  EmuFolders::SetDefaults();
+  EmuFolders::EnsureFoldersExist();
+
+  const std::string settings_path = Path::Combine(data_dir, "settings.ini");
+  if (!Core::InitializeBaseSettingsLayer(settings_path, &error))
+  {
+    __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "InitializeBaseSettingsLayer failed: %s",
+                        error.GetDescription().c_str());
+    return false;
+  }
+
+  ApplyDefaultSettings();
+  Core::SaveBaseSettingsLayer(&error);
+
+  if (!Core::ProcessStartup(&error))
+  {
+    __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "ProcessStartup failed: %s", error.GetDescription().c_str());
+    return false;
+  }
+
+  s_state.shutdown_requested.store(false, std::memory_order_release);
+  s_state.core_thread = std::thread(CoreThreadMain);
+  s_state.initialized.store(true, std::memory_order_release);
+  __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "Initialized DuckStation Android host in %s", data_dir.c_str());
+  return true;
+}
+
+void Shutdown()
+{
+  if (!s_state.initialized.exchange(false, std::memory_order_acq_rel))
+    return;
+
+  s_state.shutdown_requested.store(true, std::memory_order_release);
+  s_state.core_thread_cv.notify_all();
+
+  if (s_state.core_thread.joinable())
+    s_state.core_thread.join();
+
+  {
+    std::lock_guard lock(s_state.surface_mutex);
+    if (s_state.window)
+    {
+      ANativeWindow_release(s_state.window);
+      s_state.window = nullptr;
+    }
+    s_state.surface_width = 0;
+    s_state.surface_height = 0;
+  }
+
+  Core::ProcessShutdown();
+  __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "DuckStation Android host shut down");
+}
+
+void SetSurface(ANativeWindow* window, int width, int height)
+{
+  bool had_window = false;
+  {
+    std::lock_guard lock(s_state.surface_mutex);
+    had_window = (s_state.window != nullptr);
+    if (s_state.window && s_state.window != window)
+      ANativeWindow_release(s_state.window);
+
+    s_state.window = window;
+    s_state.surface_width = width;
+    s_state.surface_height = height;
+  }
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  if (window && had_window)
+  {
+    Host::RunOnCoreThread([width, height]() {
+      if (System::IsValid())
+        VideoThread::ResizeRenderWindow(width, height, 1.0f, 60.0f);
+    });
+  }
+}
+
+bool BootFile(const std::string& path)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire) || path.empty())
+    return false;
+
+  Host::RunOnCoreThread([path]() {
+    if (System::IsValid())
+      System::ShutdownSystem(false);
+
+    SystemBootParameters params(path);
+    Error error;
+    const System::BootResult result = System::BootSystem(std::move(params), &error);
+    if (result != System::BootResult::Success)
+    {
+      __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "System::BootSystem(%s) failed: %s", path.c_str(),
+                          error.GetDescription().c_str());
+    }
+  });
+  return true;
+}
+
+void SetPaused(bool paused)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([paused]() {
+    if (System::IsValid())
+      System::PauseSystem(paused);
+  });
+}
+
+void SetControllerButton(int index, int button, bool pressed)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire) || index < 0 || button < 0)
+    return;
+
+  Host::RunOnCoreThread([index, button, pressed]() {
+    Controller* const controller = Pad::GetController(static_cast<u32>(index));
+    if (controller)
+      controller->SetBindState(static_cast<u32>(button), pressed ? 1.0f : 0.0f);
+  });
+}
+
+void SetControllerAxis(int index, int axis, float value)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire) || index < 0 || axis < 0 || axis >= 4)
+    return;
+
+  Host::RunOnCoreThread([index, axis, value]() {
+    Controller* const controller = Pad::GetController(static_cast<u32>(index));
+    if (!controller)
+      return;
+
+    // Map axis 0..3 (LeftX, LeftY, RightX, RightY) to AnalogController half-axis bind indices.
+    const u32 base = static_cast<u32>(AnalogController::Button::Count) + static_cast<u32>(axis) * 2;
+    const float neg = (value < 0.0f) ? std::min(1.0f, -value) : 0.0f;
+    const float pos = (value > 0.0f) ? std::min(1.0f, value) : 0.0f;
+    controller->SetBindState(base, neg);
+    controller->SetBindState(base + 1, pos);
+  });
+}
+
+void SetAudioBackend(int backend)
+{
+  switch (backend)
+  {
+    case 0:
+      s_state.audio_backend = AudioBackend::AAudio;
+      break;
+    case 1:
+      s_state.audio_backend = AudioBackend::Cubeb;
+      break;
+    default:
+      s_state.audio_backend = AudioBackend::Null;
+      break;
+  }
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Core::SetBaseStringSettingValue(Settings::AUDIO_SECTION_NAME, "Backend",
+                                  AudioStream::GetBackendName(s_state.audio_backend));
+  Host::CommitBaseSettingChanges();
+}
+
+void SetRenderer(int renderer)
+{
+  switch (renderer)
+  {
+    case 0:
+#ifdef ENABLE_OPENGL
+      s_state.gpu_renderer = GPURenderer::HardwareOpenGL;
+#else
+      s_state.gpu_renderer = GPURenderer::Software;
+#endif
+      break;
+    case 1:
+#ifdef ENABLE_VULKAN
+      s_state.gpu_renderer = GPURenderer::HardwareVulkan;
+#else
+      s_state.gpu_renderer = GPURenderer::Software;
+#endif
+      break;
+    default:
+      s_state.gpu_renderer = GPURenderer::Software;
+      break;
+  }
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Core::SetBaseStringSettingValue(Settings::GPU_SECTION_NAME, "Renderer",
+                                  Settings::GetRendererName(s_state.gpu_renderer));
+  Host::CommitBaseSettingChanges();
+}
+
+void Reset()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::ResetSystem();
+  });
+}
+
+void SaveState(int slot)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([slot]() {
+    if (System::IsValid())
+      System::SaveStateToSlot(false, slot);
+  });
+}
+
+void LoadState(int slot)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([slot]() {
+    if (System::IsValid())
+      System::LoadStateFromSlot(false, slot);
+  });
+}
+
+void UndoLoadState()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::UndoLoadState();
+  });
+}
+
+void SetFastForward(bool enabled)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([enabled]() {
+    if (System::IsValid())
+      System::SetFastForwardEnabled(enabled);
+  });
+}
+
+bool IsFastForwardEnabled()
+{
+  return s_state.initialized.load(std::memory_order_acquire) && System::IsValid() && System::IsFastForwardEnabled();
+}
+
+void SaveScreenshot()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::SaveScreenshot({}, nullptr, nullptr);
+  });
+}
+
+void SwitchDisc(bool next)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([next]() {
+    if (!System::IsValid())
+      return;
+    if (next)
+      System::SwitchToNextDisc(true);
+    else
+      System::SwitchToPreviousDisc(true);
+  });
+}
+
+void ToggleFullscreenPauseMenu()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([]() { FullscreenUI::TogglePauseMenu(); });
+}
+
+void ApplyGraphicsSettings(int resolution_scale, int texture_filter_index, bool pgxp, bool widescreen_hack,
+                           int aspect_ratio_index, bool true_color, bool show_fps, bool show_speed)
+{
+  s_state.resolution_scale = resolution_scale;
+  s_state.texture_filter_index = texture_filter_index;
+  s_state.pgxp = pgxp;
+  s_state.widescreen_hack = widescreen_hack;
+  s_state.aspect_ratio_index = aspect_ratio_index;
+  s_state.true_color = true_color;
+  s_state.show_fps = show_fps;
+  s_state.show_speed = show_speed;
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  static constexpr const char* TEXTURE_FILTERS[] = {"Nearest", "Bilinear", "SharpBilinear", "xBR"};
+  static constexpr const char* ASPECT_RATIOS[] = {"Auto (Game Native)", "4:3", "16:9", "Match Window"};
+  const int tf_idx = std::clamp(texture_filter_index, 0, 3);
+  const int ar_idx = std::clamp(aspect_ratio_index, 0, 3);
+
+  Core::SetBaseIntSettingValue(Settings::GPU_SECTION_NAME, "ResolutionScale", resolution_scale);
+  Core::SetBaseStringSettingValue(Settings::GPU_SECTION_NAME, "TextureFilter", TEXTURE_FILTERS[tf_idx]);
+  Core::SetBaseBoolSettingValue(Settings::GPU_SECTION_NAME, "PGXPEnable", pgxp);
+  Core::SetBaseBoolSettingValue(Settings::GPU_SECTION_NAME, "WidescreenHack", widescreen_hack);
+  Core::SetBaseBoolSettingValue(Settings::GPU_SECTION_NAME, "TrueColor", true_color);
+  Core::SetBaseStringSettingValue(Settings::DISPLAY_SECTION_NAME, "AspectRatio", ASPECT_RATIOS[ar_idx]);
+  Core::SetBaseBoolSettingValue(Settings::DISPLAY_SECTION_NAME, "ShowFPS", show_fps);
+  Core::SetBaseBoolSettingValue(Settings::DISPLAY_SECTION_NAME, "ShowSpeed", show_speed);
+  Host::CommitBaseSettingChanges();
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::ApplySettings(true);
+  });
+}
+
+void ApplyAudioSettings(int volume, bool muted)
+{
+  s_state.audio_volume = std::clamp(volume, 0, 100);
+  s_state.audio_muted = muted;
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Core::SetBaseIntSettingValue(Settings::AUDIO_SECTION_NAME, "OutputVolume", s_state.audio_volume);
+  Core::SetBaseBoolSettingValue(Settings::AUDIO_SECTION_NAME, "OutputMuted", s_state.audio_muted);
+  Host::CommitBaseSettingChanges();
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::ApplySettings(true);
+  });
+}
+
+void ApplySystemSettings(bool fast_boot, bool analog_controller)
+{
+  s_state.fast_boot = fast_boot;
+  s_state.analog_controller = analog_controller;
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  const ControllerType ctrl_type = analog_controller ? ControllerType::AnalogController : ControllerType::DigitalController;
+  Core::SetBaseBoolSettingValue(Settings::BIOS_SECTION_NAME, "PatchFastBoot", fast_boot);
+  Core::SetBaseStringSettingValue(Controller::GetSettingsSection(0).c_str(), "Type",
+                                  Controller::GetControllerInfo(ctrl_type).name);
+  Host::CommitBaseSettingChanges();
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::ApplySettings(true);
+  });
+}
+
+bool BootBIOS()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return false;
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::ShutdownSystem(false);
+
+    SystemBootParameters params;
+    Error error;
+    const System::BootResult result = System::BootSystem(std::move(params), &error);
+    if (result != System::BootResult::Success)
+    {
+      __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "System::BootSystem(BIOS) failed: %s",
+                          error.GetDescription().c_str());
+    }
+  });
+  return true;
+}
+
+void SetTurbo(bool enabled)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([enabled]() {
+    if (System::IsValid())
+      System::SetTurboEnabled(enabled);
+  });
+}
+
+void ToggleCheatsMenu()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([]() { FullscreenUI::ToggleCheatsMenu(); });
+}
+
+void ApplyConsoleSettings(int region_index, int cpu_mode_index, int memcard1_type, int memcard2_type)
+{
+  s_state.console_region = region_index;
+  s_state.cpu_mode = cpu_mode_index;
+  s_state.memcard1_type = memcard1_type;
+  s_state.memcard2_type = memcard2_type;
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Core::SetBaseStringSettingValue(Settings::CONSOLE_SECTION_NAME, "Region",
+                                  Settings::GetConsoleRegionName(static_cast<ConsoleRegion>(region_index)));
+  Core::SetBaseStringSettingValue(Settings::CPU_SECTION_NAME, "ExecutionMode",
+                                  Settings::GetCPUExecutionModeName(static_cast<CPUExecutionMode>(cpu_mode_index)));
+  Core::SetBaseStringSettingValue(Settings::MEMORY_CARDS_SECTION_NAME, "Card1Type",
+                                  Settings::GetMemoryCardTypeName(static_cast<MemoryCardType>(memcard1_type)));
+  Core::SetBaseStringSettingValue(Settings::MEMORY_CARDS_SECTION_NAME, "Card2Type",
+                                  Settings::GetMemoryCardTypeName(static_cast<MemoryCardType>(memcard2_type)));
+  Host::CommitBaseSettingChanges();
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::ApplySettings(true);
+  });
+}
+
+std::vector<std::string> ScanGameDirectories(const std::vector<std::string>& dirs, bool invalidate_cache)
+{
+  std::vector<std::string> results;
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return results;
+
+  GameList::ScanDirectoryList scan_dirs;
+  for (const std::string& dir : dirs)
+  {
+    if (!dir.empty())
+      scan_dirs.directories.emplace_back(dir, true);
+  }
+
+  GameList::Refresh(scan_dirs, invalidate_cache, false, nullptr);
+
+  auto lock = GameList::GetLock();
+  for (const GameList::Entry& entry : GameList::GetEntries())
+  {
+    const char* region_name = Settings::GetDiscRegionName(entry.region);
+    std::string formatted = entry.title;
+    formatted.push_back('\t');
+    formatted.append(entry.serial);
+    formatted.push_back('\t');
+    formatted.append(region_name ? region_name : "Other");
+    formatted.push_back('\t');
+    formatted.append(entry.path);
+    formatted.push_back('\t');
+    formatted.append(std::to_string(entry.file_size));
+    results.push_back(std::move(formatted));
+  }
+
+  return results;
+}
+
+} // namespace AndroidHost
+
+// ============================================================================
+// Host::* Implementation
+// ============================================================================
+
+const Threading::ThreadHandle& Host::GetCoreThreadHandle()
+{
+  return AndroidHost::s_state.core_thread_handle;
+}
+
+bool Host::IsOnCoreThread()
+{
+  return AndroidHost::s_state.core_thread_handle.IsCallingThread();
+}
+
+void Host::ReportFatalError(std::string_view title, std::string_view message)
+{
+  __android_log_print(ANDROID_LOG_FATAL, AndroidHost::LOG_TAG, "%.*s: %.*s", static_cast<int>(title.size()),
+                      title.data(), static_cast<int>(message.size()), message.data());
+  std::abort();
+}
+
+void Host::ReportErrorAsync(std::string_view title, std::string_view message)
+{
+  __android_log_print(ANDROID_LOG_ERROR, AndroidHost::LOG_TAG, "%.*s: %.*s", static_cast<int>(title.size()),
+                      title.data(), static_cast<int>(message.size()), message.data());
+}
+
+void Host::ReportStatusMessage(std::string_view message)
+{
+  __android_log_print(ANDROID_LOG_INFO, AndroidHost::LOG_TAG, "%.*s", static_cast<int>(message.size()),
+                      message.data());
+}
+
+void Host::ConfirmMessageAsync(std::string_view icon, std::string_view title, std::string_view message,
+                               ConfirmMessageAsyncCallback callback, std::string_view yes_text,
+                               std::string_view no_text)
+{
+  __android_log_print(ANDROID_LOG_WARN, AndroidHost::LOG_TAG, "ConfirmMessageAsync (%.*s): %.*s",
+                      static_cast<int>(title.size()), title.data(), static_cast<int>(message.size()), message.data());
+  if (callback)
+    callback(true);
+}
+
+void Host::ReportDebuggerEvent(CPU::DebuggerEvent event, std::string_view message)
+{
+  __android_log_print(ANDROID_LOG_DEBUG, AndroidHost::LOG_TAG, "DebuggerEvent: %.*s",
+                      static_cast<int>(message.size()), message.data());
+}
+
+std::span<const std::pair<const char*, const char*>> Host::GetAvailableLanguageList()
+{
+  return {};
+}
+
+const char* Host::GetLanguageName(std::string_view language_code)
+{
+  return "";
+}
+
+bool Host::ChangeLanguage(const char* new_language)
+{
+  return false;
+}
+
+s32 Host::Internal::GetTranslatedStringImpl(std::string_view context, std::string_view msg,
+                                            std::string_view disambiguation, char* tbuf, size_t tbuf_space)
+{
+  if (msg.size() > tbuf_space)
+    return -1;
+  if (msg.empty())
+    return 0;
+
+  std::memcpy(tbuf, msg.data(), msg.size());
+  return static_cast<s32>(msg.size());
+}
+
+std::string Host::TranslatePluralToString(const char* context, const char* msg, const char* disambiguation, int count)
+{
+  TinyString count_str = TinyString::from_format("{}", count);
+  std::string ret(msg);
+  for (;;)
+  {
+    const std::string::size_type pos = ret.find("%n");
+    if (pos == std::string::npos)
+      break;
+    ret.replace(pos, 2, count_str.view());
+  }
+  return ret;
+}
+
+TinyString Host::TranslatePluralToTinyString(const char* context, const char* msg, const char* disambiguation,
+                                             int count)
+{
+  TinyString ret(msg);
+  ret.replace("%n", TinyString::from_format("{}", count));
+  return ret;
+}
+
+SmallString Host::TranslatePluralToSmallString(const char* context, const char* msg, const char* disambiguation,
+                                               int count)
+{
+  SmallString ret(msg);
+  ret.replace("%n", TinyString::from_format("{}", count));
+  return ret;
+}
+
+void Host::OnSettingsReloaded()
+{
+}
+
+void Host::CommitBaseSettingChanges()
+{
+  Error error;
+  if (!Core::SaveBaseSettingsLayer(&error))
+  {
+    __android_log_print(ANDROID_LOG_WARN, AndroidHost::LOG_TAG, "SaveBaseSettingsLayer failed: %s",
+                        error.GetDescription().c_str());
+  }
+}
+
+void Host::OnSystemStarting()
+{
+}
+
+void Host::OnSystemStarted(const std::string& disc_path, const std::string& game_serial, const std::string& game_name,
+                           GameHash game_hash, const std::string& exe_override)
+{
+  __android_log_print(ANDROID_LOG_INFO, AndroidHost::LOG_TAG, "Started %s (%s)", game_name.c_str(),
+                      game_serial.c_str());
+}
+
+void Host::OnSystemStopping()
+{
+}
+
+void Host::OnSystemDestroyed()
+{
+}
+
+void Host::OnSystemPaused()
+{
+}
+
+void Host::OnSystemResumed()
+{
+}
+
+void Host::OnSystemAbnormalShutdown(const std::string_view reason)
+{
+  __android_log_print(ANDROID_LOG_ERROR, AndroidHost::LOG_TAG, "Abnormal shutdown: %.*s",
+                      static_cast<int>(reason.size()), reason.data());
+}
+
+void Host::OnVideoThreadRunIdleChanged(bool is_active)
+{
+}
+
+bool Host::SetScreensaverInhibit(bool inhibit, Error* error)
+{
+  // Handled on the Android Activity via WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.
+  return true;
+}
+
+void Host::OnPerformanceCountersUpdated(const GPUBackend* gpu_backend)
+{
+}
+
+void Host::OnSystemGameChanged(const std::string& disc_path, const std::string& game_serial,
+                               const std::string& game_name, GameHash hash, const std::string& exe_override)
+{
+}
+
+void Host::OnSystemUndoStateAvailabilityChanged(bool available, u64 timestamp)
+{
+}
+
+void Host::OnMediaCaptureStarted(MediaCaptureMode mode)
+{
+}
+
+void Host::OnMediaCaptureStopped()
+{
+}
+
+void Host::OnHTTPDownloaderActiveChanged(bool active)
+{
+}
+
+void Host::PumpMessagesOnCoreThread(u64 wait_until)
+{
+  using namespace AndroidHost;
+
+  for (;;)
+  {
+    MoveOnlyFunction<void()> event;
+    {
+      std::unique_lock lock(s_state.core_thread_mutex);
+      if (s_state.core_thread_events.empty())
+      {
+        if (wait_until == 0)
+          break;
+
+        const Timer::Value now = Timer::GetCurrentValue();
+        if (now >= wait_until || s_state.shutdown_requested.load(std::memory_order_acquire))
+          break;
+
+        const auto wait_ns = std::chrono::nanoseconds(static_cast<s64>(Timer::ConvertValueToNanoseconds(wait_until - now)));
+        s_state.core_thread_cv.wait_for(lock, wait_ns);
+        if (s_state.core_thread_events.empty())
+          break;
+      }
+
+      event = std::move(s_state.core_thread_events.front());
+      s_state.core_thread_events.pop_front();
+    }
+
+    if (event)
+      event();
+  }
+}
+
+void Host::RunOnCoreThread(MoveOnlyFunction<void()> function)
+{
+  std::lock_guard lock(AndroidHost::s_state.core_thread_mutex);
+  AndroidHost::s_state.core_thread_events.emplace_back(std::move(function));
+  AndroidHost::s_state.core_thread_cv.notify_all();
+}
+
+void Host::RunOnUIThread(MoveOnlyFunction<void()> function)
+{
+  RunOnCoreThread(std::move(function));
+}
+
+void Host::QueueAsyncTask(MoveOnlyFunction<void()> function)
+{
+  std::thread([fn = std::move(function)]() mutable {
+    if (fn)
+      fn();
+  }).detach();
+}
+
+void Host::RequestResizeHostDisplay(s32 width, s32 height)
+{
+}
+
+void Host::SerializeSettings(SettingsAccessor& intf)
+{
+}
+
+void Host::OnSettingsResetToDefault(bool host, bool system, bool controller)
+{
+  if (host)
+    AndroidHost::ApplyDefaultSettings();
+}
+
+void Host::RequestExitApplication(bool save_state_if_running)
+{
+  RequestSystemShutdown(false, save_state_if_running, false);
+}
+
+void Host::RequestExitBigPicture()
+{
+}
+
+void Host::RequestSystemShutdown(bool allow_confirm, bool save_state, bool check_memcard_busy)
+{
+  RunOnCoreThread([save_state]() {
+    if (System::IsValid())
+      System::ShutdownSystem(save_state);
+  });
+}
+
+std::optional<WindowInfo> Host::AcquireRenderWindow(RenderAPI render_api, bool fullscreen, bool exclusive_fullscreen,
+                                                    Error* error)
+{
+  std::lock_guard lock(AndroidHost::s_state.surface_mutex);
+  if (!AndroidHost::s_state.window)
+  {
+    Error::SetStringView(error, "No Android ANativeWindow surface is currently attached.");
+    return std::nullopt;
+  }
+
+  WindowInfo wi;
+  wi.type = WindowInfoType::Android;
+  wi.window_handle = AndroidHost::s_state.window;
+  wi.surface_width = static_cast<u16>(std::max(0, AndroidHost::s_state.surface_width));
+  wi.surface_height = static_cast<u16>(std::max(0, AndroidHost::s_state.surface_height));
+  wi.surface_scale = 1.0f;
+  wi.surface_refresh_rate = 60.0f;
+  return wi;
+}
+
+WindowInfoType Host::GetRenderWindowInfoType()
+{
+  return WindowInfoType::Android;
+}
+
+void Host::ReleaseRenderWindow()
+{
+}
+
+bool Host::CanChangeFullscreenMode(bool new_fullscreen_state)
+{
+  return false;
+}
+
+bool Host::CreateAuxiliaryRenderWindow(s32 x, s32 y, u32 width, u32 height, std::string_view title,
+                                       std::string_view icon_name, AuxiliaryRenderWindowUserData userdata,
+                                       AuxiliaryRenderWindowHandle* handle, WindowInfo* wi, Error* error)
+{
+  Error::SetStringView(error, "Auxiliary render windows are not supported on Android.");
+  return false;
+}
+
+void Host::DestroyAuxiliaryRenderWindow(AuxiliaryRenderWindowHandle handle, s32* pos_x, s32* pos_y, u32* width,
+                                        u32* height)
+{
+}
+
+void Host::FrameDoneOnVideoThread(GPUBackend* gpu_backend, u32 frame_number)
+{
+}
+
+void Host::OpenURL(std::string_view url)
+{
+}
+
+std::string Host::GetClipboardText()
+{
+  return {};
+}
+
+bool Host::CopyTextToClipboard(std::string_view text)
+{
+  return false;
+}
+
+static TinyString FormatDateOrTime(const char* format, std::time_t timestamp)
+{
+  TinyString ret;
+  if (const std::optional<std::tm> ltime = Common::LocalTime(timestamp))
+    ret.resize(static_cast<u32>(std::strftime(ret.data(), ret.buffer_size(), format, &ltime.value())));
+  else
+    ret = "Invalid";
+  return ret;
+}
+
+TinyString Host::FormatDate(std::time_t timestamp, bool long_format)
+{
+  return FormatDateOrTime(long_format ? "%A %B %e %Y" : "%x", timestamp);
+}
+
+TinyString Host::FormatTime(std::time_t timestamp, bool long_format)
+{
+  return FormatDateOrTime("%X", timestamp);
+}
+
+TinyString Host::FormatDateTime(std::time_t timestamp, bool long_format)
+{
+  return FormatDateOrTime(long_format ? "%c" : "%X %x", timestamp);
+}
+
+void Host::SetMouseMode(bool relative, bool hide_cursor)
+{
+}
+
+void Host::OnAchievementsLoginRequested(Achievements::LoginRequestReason reason)
+{
+}
+
+void Host::OnAchievementsLoginSuccess(const char* username, u32 points, u32 casual_points, u32 unread_messages)
+{
+}
+
+void Host::OnAchievementsActiveChanged(bool active)
+{
+}
+
+void Host::OnAchievementsHardcoreModeChanged(bool enabled)
+{
+}
+
+#ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION
+void Host::OnRAIntegrationMenuChanged()
+{
+}
+#endif
+
+const char* Host::GetDefaultFullscreenUITheme()
+{
+  return "";
+}
+
+void Host::OnInputDeviceConnected(InputBindingKey key, std::string_view identifier, std::string_view device_name)
+{
+}
+
+void Host::OnInputDeviceDisconnected(InputBindingKey key, std::string_view identifier)
+{
+}
+
+std::optional<WindowInfo> Host::GetTopLevelWindowInfo()
+{
+  return AcquireRenderWindow({}, false, false, nullptr);
+}
+
+void Host::RefreshGameListAsync(bool invalidate_cache)
+{
+}
+
+void Host::CancelGameListRefresh()
+{
+}
+
+void Host::OnGameListEntriesChanged(std::span<const u32> changed_indices)
+{
+}

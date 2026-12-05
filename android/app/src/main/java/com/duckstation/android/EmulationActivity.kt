@@ -55,6 +55,11 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private var widescreenHack: Boolean = false
     private var trueColor: Boolean = true
     private var showFpsSpeed: Boolean = false
+    private var texReplaceEnable: Boolean = false
+    private var texReplaceVram: Boolean = false
+    private var texPreload: Boolean = false
+    private var texDump: Boolean = false
+    private var texDumpVram: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,6 +78,11 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         trueColor = prefs.getBoolean(PrefsHelper.KEY_TRUE_COLOR, true)
         showFpsSpeed = prefs.getBoolean(PrefsHelper.KEY_SHOW_FPS, false)
         touchControlsVisible = prefs.getBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, true)
+        texReplaceEnable = prefs.getBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, false)
+        texReplaceVram = prefs.getBoolean(PrefsHelper.KEY_TEX_REPLACE_VRAM, false)
+        texPreload = prefs.getBoolean(PrefsHelper.KEY_TEX_PRELOAD, false)
+        texDump = prefs.getBoolean(PrefsHelper.KEY_TEX_DUMP, false)
+        texDumpVram = prefs.getBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, false)
 
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
@@ -579,6 +589,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             ffLabel,
             turboLabel,
             "Graphics Settings (Live)",
+            "Texture Dump / Load (Live)",
             "Cheats Menu",
             "Next Disc",
             "Previous Disc",
@@ -610,28 +621,29 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         resumeFromMenu()
                     }
                     6 -> showLiveGraphicsSettingsDialog()
-                    7 -> {
+                    7 -> showLiveTextureSettingsDialog()
+                    8 -> {
                         NativeLib.nativeToggleCheatsMenu()
                         resumeFromMenu()
                     }
-                    8 -> {
+                    9 -> {
                         NativeLib.nativeSwitchDisc(true)
                         resumeFromMenu()
                     }
-                    9 -> {
+                    10 -> {
                         NativeLib.nativeSwitchDisc(false)
                         resumeFromMenu()
                     }
-                    10 -> {
+                    11 -> {
                         NativeLib.nativeSaveScreenshot()
                         Toast.makeText(this, "Screenshot saved", Toast.LENGTH_SHORT).show()
                         resumeFromMenu()
                     }
-                    11 -> {
+                    12 -> {
                         NativeLib.nativeReset()
                         resumeFromMenu()
                     }
-                    12 -> {
+                    13 -> {
                         touchControlsVisible = !touchControlsVisible
                         PrefsHelper.prefs(this).edit()
                             .putBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, touchControlsVisible)
@@ -639,11 +651,11 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         controllerOverlay.visibility = if (touchControlsVisible) View.VISIBLE else View.GONE
                         resumeFromMenu()
                     }
-                    13 -> {
+                    14 -> {
                         NativeLib.nativeToggleFullscreenPauseMenu()
                         resumeFromMenu()
                     }
-                    14 -> finish()
+                    15 -> finish()
                 }
             }
             .setOnCancelListener { resumeFromMenu() }
@@ -719,6 +731,52 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         resumeFromMenu()
                     }
                 }
+            }
+            .setOnCancelListener { resumeFromMenu() }
+            .show()
+    }
+
+    private fun applyCurrentTextureSettings() {
+        NativeLib.nativeApplyTextureSettings(
+            texReplaceEnable,
+            texReplaceVram,
+            texPreload,
+            texDump,
+            texDumpVram,
+            PrefsHelper.getTexturesDir(this)
+        )
+    }
+
+    private fun showLiveTextureSettingsDialog() {
+        val options = arrayOf(
+            "Dump Textures (${if (texDump) "On" else "Off"})",
+            "Dump VRAM Writes (${if (texDumpVram) "On" else "Off"})",
+            "Enable Texture Replacements (${if (texReplaceEnable) "On" else "Off"})",
+            "Preload Textures (${if (texPreload) "On" else "Off"})"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Texture Dump / Load (Live)")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        texDump = !texDump
+                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, texDump).apply()
+                    }
+                    1 -> {
+                        texDumpVram = !texDumpVram
+                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, texDumpVram).apply()
+                    }
+                    2 -> {
+                        texReplaceEnable = !texReplaceEnable
+                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, texReplaceEnable).apply()
+                    }
+                    3 -> {
+                        texPreload = !texPreload
+                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, texPreload).apply()
+                    }
+                }
+                applyCurrentTextureSettings()
+                resumeFromMenu()
             }
             .setOnCancelListener { resumeFromMenu() }
             .show()

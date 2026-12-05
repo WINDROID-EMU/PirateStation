@@ -2,6 +2,8 @@ package com.duckstation.android
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Environment
+import java.io.File
 
 object PrefsHelper {
     const val PREFS_NAME = "duckstation_prefs"
@@ -26,6 +28,11 @@ object PrefsHelper {
     const val KEY_MEMCARD1 = "memcard1"
     const val KEY_MEMCARD2 = "memcard2"
     const val KEY_SHOW_TOUCH_CONTROLS = "show_touch_controls"
+    const val KEY_TEX_REPLACE_ENABLE = "tex_replace_enable"
+    const val KEY_TEX_REPLACE_VRAM = "tex_replace_vram"
+    const val KEY_TEX_PRELOAD = "tex_preload"
+    const val KEY_TEX_DUMP = "tex_dump"
+    const val KEY_TEX_DUMP_VRAM = "tex_dump_vram"
 
     val RESOLUTION_SCALES = intArrayOf(1, 2, 3, 4, 5, 6, 8)
     val RESOLUTION_LABELS = arrayOf(
@@ -61,6 +68,18 @@ object PrefsHelper {
         prefs(context).edit().putStringSet(KEY_GAME_DIRS, dirs.toSet()).apply()
     }
 
+    fun getTexturesDir(context: Context): String {
+        val dir = if (Environment.isExternalStorageManager()) {
+            File("/storage/emulated/0/DuckStation/textures")
+        } else {
+            File(context.filesDir, "textures")
+        }
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir.absolutePath
+    }
+
     fun applyAllSettingsToNative(context: Context) {
         val p = prefs(context)
         val renderer = p.getInt(KEY_RENDERER, NativeLib.RENDERER_OPENGL_ES)
@@ -80,6 +99,12 @@ object PrefsHelper {
         val cpuMode = p.getInt(KEY_CPU_MODE, 2)
         val memcard1 = p.getInt(KEY_MEMCARD1, 2)
         val memcard2 = p.getInt(KEY_MEMCARD2, 0)
+        val texReplaceEnable = p.getBoolean(KEY_TEX_REPLACE_ENABLE, false)
+        val texReplaceVram = p.getBoolean(KEY_TEX_REPLACE_VRAM, false)
+        val texPreload = p.getBoolean(KEY_TEX_PRELOAD, false)
+        val texDump = p.getBoolean(KEY_TEX_DUMP, false)
+        val texDumpVram = p.getBoolean(KEY_TEX_DUMP_VRAM, false)
+        val texturesDir = getTexturesDir(context)
 
         NativeLib.nativeSetRenderer(renderer)
         NativeLib.nativeSetAudioBackend(audioBackend)
@@ -96,5 +121,13 @@ object PrefsHelper {
             showFps
         )
         NativeLib.nativeApplySystemSettings(fastBoot, analogController)
+        NativeLib.nativeApplyTextureSettings(
+            texReplaceEnable,
+            texReplaceVram,
+            texPreload,
+            texDump,
+            texDumpVram,
+            texturesDir
+        )
     }
 }

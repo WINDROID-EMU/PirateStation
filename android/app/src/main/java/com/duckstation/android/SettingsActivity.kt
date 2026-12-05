@@ -40,6 +40,7 @@ class SettingsActivity : Activity() {
         "Console",
         "Game List",
         "Graphics",
+        "Textures",
         "Audio",
         "Memory Cards",
         "Controllers"
@@ -131,6 +132,7 @@ class SettingsActivity : Activity() {
         tabPanels.add(buildConsoleTab())
         tabPanels.add(buildGameListTab())
         tabPanels.add(buildGraphicsTab())
+        tabPanels.add(buildTexturesTab())
         tabPanels.add(buildAudioTab())
         tabPanels.add(buildMemoryCardsTab())
         tabPanels.add(buildControllersTab())
@@ -394,6 +396,58 @@ class SettingsActivity : Activity() {
                 "Disables 15-bit dithering for smoother color gradients",
                 prefs.getBoolean(PrefsHelper.KEY_TRUE_COLOR, true)
             ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TRUE_COLOR, v).apply() }
+        }
+    }
+
+    private fun buildTexturesTab(): LinearLayout {
+        val prefs = PrefsHelper.prefs(this)
+        return panelColumn().apply {
+            addCategoryHeader(this, "Texture Replacement (Load)")
+            addSwitchPreference(
+                this,
+                "Enable Texture Replacement",
+                "Load custom PNG replacement textures from the textures folder",
+                prefs.getBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, false)
+            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, v).apply() }
+
+            addSwitchPreference(
+                this,
+                "Enable VRAM Write Replacements",
+                "Replace textures uploaded via CPU-to-VRAM transfers",
+                prefs.getBoolean(PrefsHelper.KEY_TEX_REPLACE_VRAM, false)
+            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_VRAM, v).apply() }
+
+            addSwitchPreference(
+                this,
+                "Preload Textures",
+                "Load all replacement textures into memory on game startup",
+                prefs.getBoolean(PrefsHelper.KEY_TEX_PRELOAD, false)
+            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, v).apply() }
+
+            addCategoryHeader(this, "Texture Dumping")
+            addSwitchPreference(
+                this,
+                "Dump Textures",
+                "Save game textures as PNG files for editing/replacement",
+                prefs.getBoolean(PrefsHelper.KEY_TEX_DUMP, false)
+            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, v).apply() }
+
+            addSwitchPreference(
+                this,
+                "Dump VRAM Writes",
+                "Dump direct VRAM write textures as PNG files",
+                prefs.getBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, false)
+            ) { v -> prefs.edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, v).apply() }
+
+            addCategoryHeader(this, "Textures Folder")
+            val texPath = PrefsHelper.getTexturesDir(this@SettingsActivity)
+            addActionPreference(
+                this,
+                "Textures Directory",
+                "$texPath\nDumps: <textures>/<SERIAL>/dumps\nReplacements: <textures>/<SERIAL>/replacements"
+            ) {
+                Toast.makeText(this@SettingsActivity, texPath, Toast.LENGTH_LONG).show()
+            }
         }
     }
 

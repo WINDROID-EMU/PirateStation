@@ -24,6 +24,9 @@
 #include <cmath>
 #include <dyn_plutosvg.h>
 #include <limits>
+#ifdef __ANDROID__
+#include <zlib.h>
+#endif
 
 #include <mutex>
 
@@ -1015,6 +1018,286 @@ bool Image::FlipY(void* RESTRICT pixels, u32 pitch, u32 width, u32 height, Image
   return true;
 }
 
+#ifdef __ANDROID__
+
+namespace {
+constexpr u8 PNG_SIGNATURE[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+
+u32 ReadBE32(const u8* p)
+{
+  return (static_cast<u32>(p[0]) << 24) | (static_cast<u32>(p[1]) << 16) | (static_cast<u32>(p[2]) << 8) |
+         static_cast<u32>(p[3]);
+}
+
+void WriteBE32(u8* p, u32 v)
+{
+  p[0] = static_cast<u8>((v >> 24) & 0xFF);
+  p[1] = static_cast<u8>((v >> 16) & 0xFF);
+  p[2] = static_cast<u8>((v >> 8) & 0xFF);
+  p[3] = static_cast<u8>(v & 0xFF);
+}
+
+u8 PaethPredictor(u8 a, u8 b, u8 c)
+{
+  const int p = static_cast<int>(a) + static_cast<int>(b) - static_cast<int>(c);
+  const int pa = std::abs(p - static_cast<int>(a));
+  const int pb = std::abs(p - static_cast<int>(b));
+  const int pc = std::abs(p - static_cast<int>(c));
+  if (pa <= pb && pa <= pc)
+    return a;
+  if (pb <= pc)
+    return b;
+  return c;
+}
+
+void AppendPNGChunk(DynamicHeapArray<u8>& out, const char type[4], std::span<const u8> payload)
+{
+  const size_t old_size = out.size();
+  out.resize(old_size + 4 + 4 + payload.size() + 4);
+  u8* dst = out.data() + old_size;
+  WriteBE32(dst, static_cast<u32>(payload.size()));
+  std::memcpy(dst + 4, type, 4);
+  if (!payload.empty())
+    std::memcpy(dst + 8, payload.data(), payload.size());
+  const u32 crc = static_cast<u32>(::crc32(::crc32(0L, Z_NULL, 0), dst + 4, static_cast<uInt>(4 + payload.size())));
+  WriteBE32(dst + 8 + payload.size(), crc);
+}
+} // namespace
+
+bool PNGBufferLoader(Image* image, std::span<const u8> data, Error* error)
+{
+  if (data.size() < 8 || std::memcmp(data.data(), PNG_SIGNATURE, 8) != 0)
+  {
+    Error::SetStringView(error, "Invalid PNG signature.");
+    return false;
+  }
+
+  u32 width = 0, height = 0;
+  u8 bit_depth = 0, color_type = 0, interlace = 0;
+  std::vector<u8> idat;
+  std::vector<u8> palette;
+  std::vector<u8> trns;
+
+  size_t pos = 8;
+  while (pos + 12 <= data.size())
+  {
+    const u32 len = ReadBE32(data.data() + pos);
+    const u8* type = data.data() + pos + 4;
+    if (pos + 12 + len > data.size())
+      break;
+    const u8* payload = data.data() + pos + 8;
+
+    if (std::memcmp(type, "IHDR", 4) == 0 && len >= 13)
+    {
+      width = ReadBE32(payload);
+      height = ReadBE32(payload + 4);
+      bit_depth = payload[8];
+      color_type = payload[9];
+      interlace = payload[12];
+    }
+    else if (std::memcmp(type, "PLTE", 4) == 0)
+    {
+      palette.assign(payload, payload + len);
+    }
+    else if (std::memcmp(type, "tRNS", 4) == 0)
+    {
+      trns.assign(payload, payload + len);
+    }
+    else if (std::memcmp(type, "IDAT", 4) == 0)
+    {
+      idat.insert(idat.end(), payload, payload + len);
+    }
+    else if (std::memcmp(type, "IEND", 4) == 0)
+    {
+      break;
+    }
+    pos += 12 + len;
+  }
+
+  if (width == 0 || height == 0 || width > 16384 || height > 16384 || interlace != 0 || bit_depth != 8 ||
+      idat.empty())
+  {
+    Error::SetStringFmt(error, "Unsupported PNG format ({}x{}, depth={}, color={}, interlace={}).", width, height,
+                        bit_depth, color_type, interlace);
+    return false;
+  }
+
+  u32 channels = 0;
+  switch (color_type)
+  {
+    case 0:
+      channels = 1;
+      break;
+    case 2:
+      channels = 3;
+      break;
+    case 3:
+      channels = 1;
+      break;
+    case 4:
+      channels = 2;
+      break;
+    case 6:
+      channels = 4;
+      break;
+    default:
+      Error::SetStringFmt(error, "Unsupported PNG color type {}.", color_type);
+      return false;
+  }
+
+  const size_t stride = static_cast<size_t>(width) * channels;
+  const size_t raw_size = static_cast<size_t>(height) * (1 + stride);
+  std::vector<u8> raw(raw_size);
+  uLongf dest_len = static_cast<uLongf>(raw_size);
+  if (::uncompress(raw.data(), &dest_len, idat.data(), static_cast<uLong>(idat.size())) != Z_OK || dest_len != raw_size)
+  {
+    Error::SetStringView(error, "zlib uncompress failed for PNG.");
+    return false;
+  }
+
+  *image = Image(width, height, ImageFormat::RGBA8);
+  std::vector<u8> prev_row(stride, 0);
+  std::vector<u8> curr_row(stride, 0);
+
+  for (u32 y = 0; y < height; ++y)
+  {
+    const u8 filter = raw[y * (1 + stride)];
+    const u8* src = &raw[y * (1 + stride) + 1];
+    for (size_t i = 0; i < stride; ++i)
+    {
+      const u8 a = (i >= channels) ? curr_row[i - channels] : 0;
+      const u8 b = prev_row[i];
+      const u8 c = (i >= channels) ? prev_row[i - channels] : 0;
+      u8 val = src[i];
+      switch (filter)
+      {
+        case 0:
+          break;
+        case 1:
+          val = static_cast<u8>(val + a);
+          break;
+        case 2:
+          val = static_cast<u8>(val + b);
+          break;
+        case 3:
+          val = static_cast<u8>(val + ((static_cast<u32>(a) + static_cast<u32>(b)) >> 1));
+          break;
+        case 4:
+          val = static_cast<u8>(val + PaethPredictor(a, b, c));
+          break;
+        default:
+          image->Invalidate();
+          Error::SetStringFmt(error, "Invalid PNG filter {}.", filter);
+          return false;
+      }
+      curr_row[i] = val;
+    }
+
+    u32* dst = reinterpret_cast<u32*>(image->GetRowPixels(y));
+    for (u32 x = 0; x < width; ++x)
+    {
+      u8 r = 0, g = 0, b = 0, a = 255;
+      if (color_type == 6)
+      {
+        r = curr_row[x * 4 + 0];
+        g = curr_row[x * 4 + 1];
+        b = curr_row[x * 4 + 2];
+        a = curr_row[x * 4 + 3];
+      }
+      else if (color_type == 2)
+      {
+        r = curr_row[x * 3 + 0];
+        g = curr_row[x * 3 + 1];
+        b = curr_row[x * 3 + 2];
+      }
+      else if (color_type == 0)
+      {
+        r = g = b = curr_row[x];
+      }
+      else if (color_type == 4)
+      {
+        r = g = b = curr_row[x * 2 + 0];
+        a = curr_row[x * 2 + 1];
+      }
+      else if (color_type == 3)
+      {
+        const u32 idx = curr_row[x];
+        if (idx * 3 + 2 < palette.size())
+        {
+          r = palette[idx * 3 + 0];
+          g = palette[idx * 3 + 1];
+          b = palette[idx * 3 + 2];
+        }
+        if (idx < trns.size())
+          a = trns[idx];
+      }
+      dst[x] = static_cast<u32>(r) | (static_cast<u32>(g) << 8) | (static_cast<u32>(b) << 16) |
+               (static_cast<u32>(a) << 24);
+    }
+    std::swap(prev_row, curr_row);
+  }
+  return true;
+}
+
+bool PNGFileLoader(Image* image, std::string_view filename, std::FILE* fp, Error* error)
+{
+  std::optional<DynamicHeapArray<u8>> data = FileSystem::ReadBinaryFile(fp, error);
+  if (!data.has_value())
+    return false;
+  return PNGBufferLoader(image, data.value(), error);
+}
+
+bool PNGBufferSaver(const Image& image, DynamicHeapArray<u8>* data, u8 quality, Error* error)
+{
+  const u32 w = image.GetWidth();
+  const u32 h = image.GetHeight();
+  const size_t row_bytes = static_cast<size_t>(w) * 4;
+  std::vector<u8> raw(static_cast<size_t>(h) * (1 + row_bytes));
+  for (u32 y = 0; y < h; ++y)
+  {
+    u8* dst = &raw[y * (1 + row_bytes)];
+    dst[0] = 0; // filter None
+    std::memcpy(dst + 1, image.GetRowPixels(y), row_bytes);
+  }
+
+  uLongf comp_size = ::compressBound(static_cast<uLong>(raw.size()));
+  std::vector<u8> comp(comp_size);
+  const int level = std::clamp(quality / 10, 0, 9);
+  if (::compress2(comp.data(), &comp_size, raw.data(), static_cast<uLong>(raw.size()), level) != Z_OK)
+  {
+    Error::SetStringView(error, "zlib compress2 failed for PNG.");
+    return false;
+  }
+
+  data->resize(8);
+  std::memcpy(data->data(), PNG_SIGNATURE, 8);
+
+  u8 ihdr[13] = {};
+  WriteBE32(ihdr, w);
+  WriteBE32(ihdr + 4, h);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  AppendPNGChunk(*data, "IHDR", ihdr);
+  AppendPNGChunk(*data, "IDAT", std::span<const u8>(comp.data(), comp_size));
+  AppendPNGChunk(*data, "IEND", {});
+  return true;
+}
+
+bool PNGFileSaver(const Image& image, std::string_view filename, std::FILE* fp, u8 quality, Error* error)
+{
+  DynamicHeapArray<u8> buf;
+  if (!PNGBufferSaver(image, &buf, quality, error))
+    return false;
+  if (std::fwrite(buf.data(), 1, buf.size(), fp) != buf.size())
+  {
+    Error::SetStringView(error, "fwrite() failed for PNG.");
+    return false;
+  }
+  return true;
+}
+
+#else
+
 static void PNGSetErrorFunction(png_structp png_ptr, Error* error)
 {
   g_dyn_libpng.png_set_error_fn(
@@ -1272,6 +1555,8 @@ bool PNGBufferSaver(const Image& image, DynamicHeapArray<u8>* data, u8 quality, 
   iodata.buffer->resize(iodata.buffer_pos);
   return true;
 }
+
+#endif // __ANDROID__
 
 namespace {
 struct JPEGErrorHandler

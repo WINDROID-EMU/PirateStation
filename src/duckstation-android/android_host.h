@@ -91,4 +91,11 @@ void ApplyConsoleSettings(int region_index, int cpu_mode_index, int memcard1_typ
 /// Scans the specified directories and returns formatted game list entries ("title\tserial\tregion\tpath\tsize").
 std::vector<std::string> ScanGameDirectories(const std::vector<std::string>& dirs, bool invalidate_cache);
 
+/// Applies texture replacement and dumping settings (and live-reloads if system is running).
+void ApplyTextureSettings(bool enable_replacements, bool enable_vram_write_replacements, bool preload_textures,
+                          bool dump_textures, bool dump_vram_writes, const std::string& textures_dir);
+
+/// Returns the active EmuFolders::Textures directory.
+std::string GetTexturesDir();
+
 } // namespace AndroidHost

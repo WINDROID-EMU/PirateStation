@@ -71,6 +71,7 @@ object Xmb {
     const val ICON_GAMES = "xmb/menu/games.png"
     const val ICON_SYSTEM = "xmb/menu/system.png"
     const val ICON_ACHIEVEMENTS = "xmb/menu/achievements.png"
+    const val ICON_ACHIEVEMENTS_INGAME = "xmb/menu/achievements_ingame.png"
     const val ICON_UI = "xmb/menu/ui.png"
     const val ICON_ADVANCED = "xmb/menu/advanced.png"
     const val ICON_SOUND = "xmb/menu/sound.png"

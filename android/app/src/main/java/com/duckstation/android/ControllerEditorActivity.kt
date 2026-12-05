@@ -14,6 +14,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -44,21 +45,37 @@ class ControllerEditorActivity : Activity() {
         controls.addAll(ControllerLayout.load(this))
         opacity = ControllerLayout.opacity(this)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val root = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0B0E14"))
         }
-
-        root.addView(buildHeader(), LinearLayout.LayoutParams(match(), wrap()))
 
         editorView = ControllerEditorView(this, controls) { opacity }
         editorView.onSelectionChanged = { spec -> syncSelection(spec) }
         editorView.onChanged = { persist() }
-        root.addView(editorView, LinearLayout.LayoutParams(match(), 0, 1f))
+        root.addView(editorView, FrameLayout.LayoutParams(match(), match()))
 
-        root.addView(buildChips(), LinearLayout.LayoutParams(match(), wrap()))
-        root.addView(buildOpacityRow(), LinearLayout.LayoutParams(match(), wrap()))
-        root.addView(buildSizeRow(), LinearLayout.LayoutParams(match(), wrap()))
+        val controlsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xCC111622.toInt())
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        val bodyContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        bodyContainer.addView(buildChips(), LinearLayout.LayoutParams(match(), wrap()))
+        bodyContainer.addView(buildOpacityRow(), LinearLayout.LayoutParams(match(), wrap()))
+        bodyContainer.addView(buildSizeRow(), LinearLayout.LayoutParams(match(), wrap()))
+
+        controlsPanel.addView(buildHeader(bodyContainer), LinearLayout.LayoutParams(match(), wrap()))
+        controlsPanel.addView(bodyContainer, LinearLayout.LayoutParams(match(), wrap()))
+
+        val panelWidth = (resources.displayMetrics.widthPixels * 0.54f).toInt().coerceAtLeast(dp(340))
+        root.addView(
+            controlsPanel,
+            FrameLayout.LayoutParams(panelWidth, wrap(), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(8)
+            }
+        )
 
         setContentView(root)
         syncSelection(null)
@@ -68,27 +85,34 @@ class ControllerEditorActivity : Activity() {
     // UI
     // ---------------------------------------------------------------------------------------------
 
-    private fun buildHeader(): LinearLayout {
+    private fun buildHeader(bodyContainer: View): LinearLayout {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(4))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
         }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titles.addView(TextView(this).apply {
-            text = "Editor do Controle Virtual"
-            textSize = 16f
+            text = "Editor do Controle"
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
         })
         titles.addView(TextView(this).apply {
-            text = "Arraste os botões na grade (passo de 20). Use OK para voltar."
-            textSize = 11f
+            text = "Tamanho real 1:1 • arraste na tela"
+            textSize = 10f
             setTextColor(0xFF8FA0B8.toInt())
         })
         header.addView(titles, LinearLayout.LayoutParams(0, wrap(), 1f))
-        header.addView(actionButton("Redefinir") { resetLayout() })
-        header.addView(actionButton("OK") { finish() }, LinearLayout.LayoutParams(wrap(), wrap()).apply { leftMargin = dp(10) })
+        lateinit var toggleBtn: TextView
+        toggleBtn = actionButton("Ocultar") {
+            val showing = bodyContainer.visibility == View.VISIBLE
+            bodyContainer.visibility = if (showing) View.GONE else View.VISIBLE
+            toggleBtn.text = if (showing) "Painel" else "Ocultar"
+        }
+        header.addView(toggleBtn)
+        header.addView(actionButton("Redefinir") { resetLayout() }, LinearLayout.LayoutParams(wrap(), wrap()).apply { leftMargin = dp(6) })
+        header.addView(actionButton("OK") { finish() }, LinearLayout.LayoutParams(wrap(), wrap()).apply { leftMargin = dp(6) })
         return header
     }
 
@@ -306,13 +330,17 @@ class ControllerEditorActivity : Activity() {
             paint.color = 0x26FFFFFF
             val cellWidth = ControllerLayout.REFERENCE_WIDTH / 16f
             val cellHeight = ControllerLayout.REFERENCE_HEIGHT / 9f
-            for (column in 0..16) {
+            val startCol = kotlin.math.floor(-offsetX / (cellWidth * scale)).toInt()
+            val endCol = kotlin.math.ceil((width - offsetX) / (cellWidth * scale)).toInt()
+            val startRow = kotlin.math.floor(-offsetY / (cellHeight * scale)).toInt()
+            val endRow = kotlin.math.ceil((height - offsetY) / (cellHeight * scale)).toInt()
+            for (column in startCol..endCol) {
                 val x = offsetX + column * cellWidth * scale
-                canvas.drawLine(x, offsetY, x, offsetY + ControllerLayout.REFERENCE_HEIGHT * scale, paint)
+                canvas.drawLine(x, 0f, x, height.toFloat(), paint)
             }
-            for (row in 0..9) {
+            for (row in startRow..endRow) {
                 val y = offsetY + row * cellHeight * scale
-                canvas.drawLine(offsetX, y, offsetX + ControllerLayout.REFERENCE_WIDTH * scale, y, paint)
+                canvas.drawLine(0f, y, width.toFloat(), y, paint)
             }
 
             for (control in controls)
@@ -405,13 +433,19 @@ class ControllerEditorActivity : Activity() {
                 MotionEvent.ACTION_MOVE -> {
                     if (dragging) {
                         selected?.let { control ->
+                            val minRefX = -offsetX / scale
+                            val maxRefX = (width - offsetX) / scale
+                            val minRefY = -offsetY / scale
+                            val maxRefY = (height - offsetY) / scale
                             control.x = snapClamp(
-                                refX + dragOffsetX, control.scaledWidth / 2f,
-                                ControllerLayout.REFERENCE_WIDTH - control.scaledWidth / 2f
+                                refX + dragOffsetX,
+                                minRefX + control.scaledWidth / 2f,
+                                maxRefX - control.scaledWidth / 2f
                             )
                             control.y = snapClamp(
-                                refY + dragOffsetY, control.scaledHeight / 2f,
-                                ControllerLayout.REFERENCE_HEIGHT - control.scaledHeight / 2f
+                                refY + dragOffsetY,
+                                minRefY + control.scaledHeight / 2f,
+                                maxRefY - control.scaledHeight / 2f
                             )
                             invalidate()
                         }

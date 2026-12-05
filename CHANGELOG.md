@@ -1,5 +1,18 @@
 # Changelog
 
+## Mudanças após o último commit (`7bdb54c`)
+
+### Menu In-Game e Tela Cheia (Android)
+- **Tela cheia sem faixa preta**: atualizado `EmulationActivity.hideSystemUI()` com `FLAG_FULLSCREEN`, flags de modo imersivo e `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` (além de `onWindowFocusChanged`), estendendo a imagem do jogo até a área do recorte da câmera (notch/cutout).
+- **Editar Controles no menu in-game**: adicionado o atalho **Editar Controles** no menu XMB de pausa (`EmulationActivity`), abrindo o `ControllerEditorActivity` e recarregando automaticamente posição, tamanho e opacidade dos botões virtuais ao voltar para o jogo.
+- **Ícone de Conquistas no menu in-game**: adicionado o ícone de troféu (`xmb/menu/achievements_ingame.png` / `Xmb.ICON_ACHIEVEMENTS_INGAME`) ao item **Conquistas** do menu XMB in-game.
+
+### Editor de Controles
+- **Layout 1:1 em tela cheia**: alterado o `ControllerEditorActivity` para usar `FrameLayout` em tela inteira com painel de controles flutuante e recolhível (`Ocultar` / `Painel`), grade cobrindo toda a área visível e limites de movimentação ajustados à proporção real da tela.
+
+### Big Picture UI
+- **Atalho de controles no menu de pausa**: adicionada a opção **Controller Settings** em `FullscreenUI::DrawPauseMenu` (`src/core/fullscreenui.cpp`).
+
 ## Mudanças após a última release (`6f0003f`)
 
 ### Controles Virtuais

@@ -1839,7 +1839,7 @@ void FullscreenUI::DrawPauseMenu()
                             ImGuiWindowFlags_NoBackground))
   {
     static constexpr u32 submenu_item_count[] = {
-      11, // None
+      12, // None
       4,  // Exit
       3,  // Achievements
     };
@@ -1909,6 +1909,12 @@ void FullscreenUI::DrawPauseMenu()
 
         if (MenuButtonWithoutSummary(FSUI_ICONVSTR(ICON_FA_SLIDERS, "Settings")))
           BeginTransition(TransitionEffect::ZoomIn, DEFAULT_TRANSITION_TIME, []() { SwitchToSettings(); });
+
+        if (MenuButtonWithoutSummary(FSUI_ICONVSTR(ICON_FA_GAMEPAD, "Controller Settings")))
+        {
+          BeginTransition(TransitionEffect::ZoomIn, DEFAULT_TRANSITION_TIME,
+                          []() { SwitchToSettings(SettingsPage::Controller); });
+        }
 
         if (MenuButtonWithoutSummary(FSUI_ICONVSTR(ICON_FA_POWER_OFF, "Close Game")))
         {

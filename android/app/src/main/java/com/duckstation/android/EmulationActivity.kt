@@ -44,7 +44,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private lateinit var surfaceView: SurfaceView
-    private lateinit var controllerOverlay: FrameLayout
+    private lateinit var controllerOverlay: Ps1OverlayLayout
     private var controls: List<ControlSpec> = emptyList()
     private var gamePath: String = ""
     private var bootBios: Boolean = false
@@ -87,6 +87,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var xmbMenuOverlay: FrameLayout
     private lateinit var xmbMenuList: XmbItemList
     private var pauseMenuItems: List<XmbItem> = emptyList()
+    private var editingControls: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -140,6 +141,10 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         }
         // Pick up changes made in Settings while the game was paused.
         achievementsEnabled = PrefsHelper.prefs(this).getBoolean(PrefsHelper.KEY_ACHIEVEMENTS_ENABLED, false)
+        if (editingControls) {
+            editingControls = false
+            reloadControllerOverlay()
+        }
         startAchievementPolling()
     }
 
@@ -346,31 +351,43 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
         // Virtual PlayStation controller, using the layout saved by the controller editor
         // (positions on the 1920x1080 reference grid, per-button size and pad opacity).
-        controls = ControllerLayout.load(this)
         controllerOverlay = Ps1OverlayLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            for (control in controls) {
-                val view = when (control.shape) {
-                    ControlShape.STICK -> VirtualAnalogStickView(
-                        this@EmulationActivity,
-                        control.axisX,
-                        control.axisY,
-                        control.drawableRes,
-                        control.knobDrawableRes
-                    )
-                    ControlShape.DPAD -> VirtualDpadView(this@EmulationActivity)
-                    else -> ps1Button(control.label, control.nativeButton, control.drawableRes)
-                }
-                addAt(view, control.left.toInt(), control.top.toInt(),
-                    control.scaledWidth.toInt(), control.scaledHeight.toInt())
-            }
         }
-        controllerOverlay.alpha = ControllerLayout.opacity(this)
+        reloadControllerOverlay()
 
         controllerOverlay.visibility = if (touchControlsVisible) View.VISIBLE else View.GONE
         rootOverlay.addView(controllerOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         return rootOverlay
+    }
+
+    private fun reloadControllerOverlay() {
+        if (!::controllerOverlay.isInitialized)
+            return
+        controls = ControllerLayout.load(this)
+        controllerOverlay.removeAllViews()
+        for (control in controls) {
+            val view = when (control.shape) {
+                ControlShape.STICK -> VirtualAnalogStickView(
+                    this@EmulationActivity,
+                    control.axisX,
+                    control.axisY,
+                    control.drawableRes,
+                    control.knobDrawableRes
+                )
+                ControlShape.DPAD -> VirtualDpadView(this@EmulationActivity)
+                else -> ps1Button(control.label, control.nativeButton, control.drawableRes)
+            }
+            controllerOverlay.addAt(
+                view,
+                control.left.toInt(),
+                control.top.toInt(),
+                control.scaledWidth.toInt(),
+                control.scaledHeight.toInt()
+            )
+        }
+        controllerOverlay.alpha = ControllerLayout.opacity(this)
     }
 
     /** A virtual button styled by its own vector drawable (res/drawable/btn_*.xml). */
@@ -794,7 +811,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         items.add(XmbItem("Texturas (Ao Vivo)", "Dump e substituição de texturas", "TEX", Xmb.PS1_SQUARE) {
             showLiveTextureSettingsDialog()
         })
-        items.add(XmbItem("Conquistas", "Lista de conquistas do RetroAchievements", "RA", Xmb.PS1_YELLOW) {
+        items.add(XmbItem("Conquistas", "Lista de conquistas do RetroAchievements", "RA", Xmb.PS1_YELLOW,
+            iconAsset = Xmb.ICON_ACHIEVEMENTS_INGAME) {
             showAchievementsDialog()
         })
         items.add(XmbItem("Cheats", "Abrir o menu de cheats do DuckStation", "CHT", Color.WHITE) {
@@ -828,6 +846,10 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                 .apply()
             controllerOverlay.visibility = if (touchControlsVisible) View.VISIBLE else View.GONE
             hidePauseMenu()
+        })
+        items.add(XmbItem("Editar Controles", "Mover, redimensionar e ajustar opacidade", "PAD", Xmb.PS1_CIRCLE) {
+            editingControls = true
+            startActivity(Intent(this, ControllerEditorActivity::class.java))
         })
         items.add(XmbItem("Menu Big Picture", "Abrir o menu interno do DuckStation", "BPM", Color.WHITE) {
             NativeLib.nativeToggleFullscreenPauseMenu()
@@ -1285,10 +1307,31 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             showNextAchievementNotification()
     }
 
+    @Suppress("DEPRECATION")
     private fun hideSystemUI() {
+        window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+
+        // Draw into the camera cutout too, otherwise MIUI/Android keeps a black strip there.
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+
         window.insetsController?.let { controller ->
             controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
             controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus)
+            hideSystemUI()
     }
 }

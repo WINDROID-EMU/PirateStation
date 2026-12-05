@@ -1,7 +1,6 @@
 package com.duckstation.android
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -292,15 +291,15 @@ class SettingsActivity : Activity() {
         return XmbItem(
             title, "Atual: ${options[index]}", "${index + 1}/${options.size}", Xmb.ACCENT
         ) {
-            AlertDialog.Builder(this)
-                .setTitle(title)
-                .setSingleChoiceItems(options, index) { dialog, which ->
-                    onSelected(which)
-                    dialog.dismiss()
-                    applyAndRefresh()
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
+            XmbDialog.showItems(
+                activity = this,
+                title = title,
+                items = options,
+                selectedIndex = index
+            ) { which ->
+                onSelected(which)
+                applyAndRefresh()
+            }
         }
     }
 
@@ -430,17 +429,20 @@ class SettingsActivity : Activity() {
                     dir,
                     "DIR", Color.WHITE
                 ) {
-                    AlertDialog.Builder(this)
-                        .setTitle("Remover Pasta")
-                        .setMessage(dir)
-                        .setPositiveButton("Remover") { _, _ ->
+                    XmbDialog.show(
+                        activity = this,
+                        title = "Remover Pasta",
+                        iconAsset = Xmb.ICON_FOLDER,
+                        message = dir,
+                        primaryLabel = "Remover",
+                        onPrimary = {
                             val updated = PrefsHelper.getGameDirs(this)
                             updated.remove(dir)
                             PrefsHelper.setGameDirs(this, updated)
                             applyAndRefresh()
-                        }
-                        .setNegativeButton("Cancelar", null)
-                        .show()
+                        },
+                        secondaryLabel = "Cancelar"
+                    )
                 })
             }
         }
@@ -651,16 +653,19 @@ class SettingsActivity : Activity() {
         container.addView(valueLabel)
         container.addView(seekBar)
 
-        AlertDialog.Builder(this)
-            .setTitle("Volume de Saída")
-            .setView(container)
-            .setPositiveButton("Salvar") { _, _ ->
+        XmbDialog.show(
+            activity = this,
+            title = "Volume de Saída",
+            iconAsset = Xmb.ICON_SOUND,
+            customContent = container,
+            primaryLabel = "Salvar",
+            onPrimary = {
                 PrefsHelper.prefs(this).edit()
                     .putInt(PrefsHelper.KEY_AUDIO_VOLUME, seekBar.progress).apply()
                 applyAndRefresh()
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+            },
+            secondaryLabel = "Cancelar"
+        )
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -704,19 +709,20 @@ class SettingsActivity : Activity() {
 
         if (state.size >= 15 && state[2] == "1") {
             val gameLine = if (state[6].isNotEmpty()) "\n\nJogo atual: ${state[6]}" else ""
-            AlertDialog.Builder(this)
-                .setTitle("RetroAchievements")
-                .setMessage(
-                    "Conectado como ${state[3]}\n" +
-                        "${state[4]} pontos (${state[5]} casual)" + gameLine
-                )
-                .setPositiveButton("Sair") { _, _ ->
+            XmbDialog.show(
+                activity = this,
+                title = "RetroAchievements",
+                iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                message = "Conectado como ${state[3]}\n" +
+                    "${state[4]} pontos (${state[5]} casual)" + gameLine,
+                primaryLabel = "Sair",
+                onPrimary = {
                     NativeLib.nativeAchievementsLogout()
                     Toast.makeText(this, "Desconectado do RetroAchievements", Toast.LENGTH_SHORT).show()
                     rebuildItems()
-                }
-                .setNegativeButton("Fechar", null)
-                .show()
+                },
+                secondaryLabel = "Fechar"
+            )
         } else {
             showAchievementsLoginDialog()
         }
@@ -725,46 +731,41 @@ class SettingsActivity : Activity() {
     private fun showAchievementsLoginDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Xmb.dp(this@SettingsActivity, 20f), Xmb.dp(this@SettingsActivity, 8f),
-                Xmb.dp(this@SettingsActivity, 20f), 0)
         }
-        val usernameInput = EditText(this).apply {
+        val usernameInput = XmbDialog.styleInput(this, EditText(this).apply {
             hint = "Usuário"
             isSingleLine = true
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#7D8590"))
-        }
-        val passwordInput = EditText(this).apply {
+        })
+        val passwordInput = XmbDialog.styleInput(this, EditText(this).apply {
             hint = "Senha"
             isSingleLine = true
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#7D8590"))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
+        })
         layout.addView(usernameInput)
-        layout.addView(passwordInput)
+        layout.addView(passwordInput, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = Xmb.dp(this@SettingsActivity, 10f)
+        })
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Entrar no RetroAchievements")
-            .setMessage("A senha é usada uma única vez para obter um token de acesso; ela não é armazenada.")
-            .setView(layout)
-            .setPositiveButton("Entrar", null)
-            .setNegativeButton("Cancelar", null)
-            .create()
-
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        XmbDialog.show(
+            activity = this,
+            title = "Entrar no RetroAchievements",
+            iconAsset = Xmb.ICON_ACHIEVEMENTS,
+            message = "A senha é usada uma única vez para obter um token de acesso; ela não é armazenada.",
+            customContent = layout,
+            primaryLabel = "Entrar",
+            dismissOnPrimary = false,
+            onPrimary = { dialog ->
                 val username = usernameInput.text.toString().trim()
                 val password = passwordInput.text.toString()
                 if (username.isEmpty() || password.isEmpty()) {
                     Toast.makeText(this, "Informe usuário e senha.", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
+                } else {
+                    dialog.dismiss()
+                    startAchievementsLogin(username, password)
                 }
-                dialog.dismiss()
-                startAchievementsLogin(username, password)
-            }
-        }
-        dialog.show()
+            },
+            secondaryLabel = "Cancelar"
+        )
     }
 
     private fun startAchievementsLogin(username: String, password: String) {
@@ -803,11 +804,13 @@ class SettingsActivity : Activity() {
                     ).show()
                 } else {
                     val error = state.getOrNull(13).orEmpty().ifEmpty { "Falha no login ou tempo esgotado." }
-                    AlertDialog.Builder(this@SettingsActivity)
-                        .setTitle("Falha no Login do RetroAchievements")
-                        .setMessage(error)
-                        .setPositiveButton("OK", null)
-                        .show()
+                    XmbDialog.show(
+                        activity = this@SettingsActivity,
+                        title = "Falha no Login do RetroAchievements",
+                        iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                        message = error,
+                        primaryLabel = "OK"
+                    )
                 }
             }
         }

@@ -1,7 +1,7 @@
 package com.duckstation.android
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
@@ -744,9 +744,6 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         resumeFromMenu()
     }
 
-    private fun darkDialogBuilder(): AlertDialog.Builder =
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-
     private fun buildXmbPauseMenu(): FrameLayout {
         xmbMenuOverlay = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#EB0B0F17"))
@@ -854,24 +851,24 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     private fun showDiscSwitchDialog() {
         val options = arrayOf("Próximo Disco", "Disco Anterior")
-        darkDialogBuilder()
-            .setTitle("Trocar Disco")
-            .setItems(options) { _, which ->
-                NativeLib.nativeSwitchDisc(which == 0)
-                resumeFromMenu()
-            }
-            .setNegativeButton("Cancelar") { _, _ -> resumeFromMenu() }
-            .setOnCancelListener { resumeFromMenu() }
-            .show()
+        XmbDialog.showItems(
+            activity = this,
+            title = "Trocar Disco",
+            iconAsset = Xmb.ICON_DISC_INGAME,
+            items = options,
+            onCancel = { resumeFromMenu() }
+        ) { which ->
+            NativeLib.nativeSwitchDisc(which == 0)
+            resumeFromMenu()
+        }
     }
 
     private fun showSaveStateMenuDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(12), dp(18), dp(8))
         }
 
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: Dialog
 
         for (slot in 1..5) {
             val row = LinearLayout(this).apply {
@@ -943,13 +940,15 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         })
 
         val scroll = ScrollView(this).apply { addView(layout) }
-        dialog = darkDialogBuilder()
-            .setTitle("Save / Load State")
-            .setView(scroll)
-            .setNegativeButton("Fechar") { _, _ -> resumeFromMenu() }
-            .setOnCancelListener { resumeFromMenu() }
-            .create()
-        dialog.show()
+        dialog = XmbDialog.show(
+            activity = this,
+            title = "Save / Load State",
+            iconAsset = Xmb.ICON_SAVESTATE_INGAME,
+            customContent = scroll,
+            secondaryLabel = "Fechar",
+            onSecondary = { resumeFromMenu() },
+            onCancel = { resumeFromMenu() }
+        )
     }
 
     private fun applyCurrentTextureSettings() {
@@ -983,82 +982,90 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             "Enable Texture Replacements (${if (texReplaceEnable) "On" else "Off"})",
             "Preload Textures (${if (texPreload) "On" else "Off"})"
         )
-        darkDialogBuilder()
-            .setTitle("Gráficos e Texturas (Ao Vivo)")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> {
-                        darkDialogBuilder()
-                            .setTitle("Resolution Scale")
-                            .setItems(PrefsHelper.RESOLUTION_LABELS) { _, idx ->
-                                resolutionScale = PrefsHelper.RESOLUTION_SCALES[idx]
-                                applyCurrentGraphicsSettings()
-                                resumeFromMenu()
-                            }
-                            .setOnCancelListener { resumeFromMenu() }
-                            .show()
-                    }
-                    1 -> {
-                        pgxpEnabled = !pgxpEnabled
+        XmbDialog.showItems(
+            activity = this,
+            title = "Gráficos e Texturas (Ao Vivo)",
+            iconAsset = Xmb.ICON_GRAPHICS_INGAME,
+            items = options,
+            cancelLabel = "Fechar",
+            onCancel = { resumeFromMenu() }
+        ) { which ->
+            when (which) {
+                0 -> {
+                    XmbDialog.showItems(
+                        activity = this,
+                        title = "Resolution Scale",
+                        iconAsset = Xmb.ICON_GRAPHICS_INGAME,
+                        items = PrefsHelper.RESOLUTION_LABELS,
+                        selectedIndex = PrefsHelper.RESOLUTION_SCALES.indexOf(resolutionScale).coerceAtLeast(0),
+                        onCancel = { resumeFromMenu() }
+                    ) { idx ->
+                        resolutionScale = PrefsHelper.RESOLUTION_SCALES[idx]
                         applyCurrentGraphicsSettings()
-                        resumeFromMenu()
-                    }
-                    2 -> {
-                        widescreenHack = !widescreenHack
-                        applyCurrentGraphicsSettings()
-                        resumeFromMenu()
-                    }
-                    3 -> {
-                        darkDialogBuilder()
-                            .setTitle("Aspect Ratio")
-                            .setItems(PrefsHelper.ASPECT_RATIO_LABELS) { _, idx ->
-                                aspectRatioIndex = idx
-                                applyCurrentGraphicsSettings()
-                                resumeFromMenu()
-                            }
-                            .setOnCancelListener { resumeFromMenu() }
-                            .show()
-                    }
-                    4 -> {
-                        showFpsSpeed = !showFpsSpeed
-                        applyCurrentGraphicsSettings()
-                        resumeFromMenu()
-                    }
-                    5 -> {
-                        texCache = !texCache
-                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, texCache).apply()
-                        applyCurrentTextureSettings()
-                        resumeFromMenu()
-                    }
-                    6 -> {
-                        texDump = !texDump
-                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, texDump).apply()
-                        applyCurrentTextureSettings()
-                        resumeFromMenu()
-                    }
-                    7 -> {
-                        texDumpVram = !texDumpVram
-                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, texDumpVram).apply()
-                        applyCurrentTextureSettings()
-                        resumeFromMenu()
-                    }
-                    8 -> {
-                        texReplaceEnable = !texReplaceEnable
-                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, texReplaceEnable).apply()
-                        applyCurrentTextureSettings()
-                        resumeFromMenu()
-                    }
-                    9 -> {
-                        texPreload = !texPreload
-                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, texPreload).apply()
-                        applyCurrentTextureSettings()
                         resumeFromMenu()
                     }
                 }
+                1 -> {
+                    pgxpEnabled = !pgxpEnabled
+                    applyCurrentGraphicsSettings()
+                    resumeFromMenu()
+                }
+                2 -> {
+                    widescreenHack = !widescreenHack
+                    applyCurrentGraphicsSettings()
+                    resumeFromMenu()
+                }
+                3 -> {
+                    XmbDialog.showItems(
+                        activity = this,
+                        title = "Aspect Ratio",
+                        iconAsset = Xmb.ICON_GRAPHICS_INGAME,
+                        items = PrefsHelper.ASPECT_RATIO_LABELS,
+                        selectedIndex = aspectRatioIndex.coerceIn(0, 3),
+                        onCancel = { resumeFromMenu() }
+                    ) { idx ->
+                        aspectRatioIndex = idx
+                        applyCurrentGraphicsSettings()
+                        resumeFromMenu()
+                    }
+                }
+                4 -> {
+                    showFpsSpeed = !showFpsSpeed
+                    applyCurrentGraphicsSettings()
+                    resumeFromMenu()
+                }
+                5 -> {
+                    texCache = !texCache
+                    PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, texCache).apply()
+                    applyCurrentTextureSettings()
+                    resumeFromMenu()
+                }
+                6 -> {
+                    texDump = !texDump
+                    PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, texDump).apply()
+                    applyCurrentTextureSettings()
+                    resumeFromMenu()
+                }
+                7 -> {
+                    texDumpVram = !texDumpVram
+                    PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, texDumpVram).apply()
+                    applyCurrentTextureSettings()
+                    resumeFromMenu()
+                }
+                8 -> {
+                    texReplaceEnable = !texReplaceEnable
+                    PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, texReplaceEnable).apply()
+                    applyCurrentTextureSettings()
+                    resumeFromMenu()
+                }
+                9 -> {
+                    texPreload = !texPreload
+                    PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, texPreload).apply()
+                    applyCurrentTextureSettings()
+                    resumeFromMenu()
+                }
             }
-            .setNegativeButton("Fechar") { _, _ -> resumeFromMenu() }
-            .setOnCancelListener { resumeFromMenu() }
-            .show()
+        }
     }
 
     private fun showCheatsDialog() {
@@ -1144,22 +1151,22 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                             val labels = arrayOf("Desativado") + options.map { it.first }.toTypedArray()
                             val checkedIndex = if (!enabled) 0
                             else (options.indexOfFirst { it.second == selectedOption } + 1).coerceAtLeast(0)
-                            darkDialogBuilder()
-                                .setTitle(displayName)
-                                .setSingleChoiceItems(labels, checkedIndex) { dlg, which ->
-                                    if (which == 0) {
-                                        enabled = false
-                                        NativeLib.nativeSetCheatEnabled(fullName, false, -1)
-                                    } else {
-                                        enabled = true
-                                        selectedOption = options[which - 1].second
-                                        NativeLib.nativeSetCheatEnabled(fullName, true, selectedOption)
-                                    }
-                                    refreshText()
-                                    dlg.dismiss()
+                            XmbDialog.showItems(
+                                activity = this@EmulationActivity,
+                                title = displayName,
+                                items = labels,
+                                selectedIndex = checkedIndex
+                            ) { which ->
+                                if (which == 0) {
+                                    enabled = false
+                                    NativeLib.nativeSetCheatEnabled(fullName, false, -1)
+                                } else {
+                                    enabled = true
+                                    selectedOption = options[which - 1].second
+                                    NativeLib.nativeSetCheatEnabled(fullName, true, selectedOption)
                                 }
-                                .setNegativeButton("Cancelar", null)
-                                .show()
+                                refreshText()
+                            }
                         }
                     }
                     layout.addView(statusView)
@@ -1193,12 +1200,14 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
         val scroll = ScrollView(this).apply { addView(layout) }
 
-        darkDialogBuilder()
-            .setTitle("Cheats (${entries.size})")
-            .setView(scroll)
-            .setPositiveButton("Fechar") { _, _ -> resumeFromMenu() }
-            .setOnCancelListener { resumeFromMenu() }
-            .show()
+        XmbDialog.show(
+            activity = this,
+            title = "Cheats (${entries.size})",
+            customContent = scroll,
+            primaryLabel = "Fechar",
+            onPrimary = { resumeFromMenu() },
+            onCancel = { resumeFromMenu() }
+        )
     }
 
     private fun showAchievementsDialog() {
@@ -1294,12 +1303,15 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
         val scroll = ScrollView(this).apply { addView(layout) }
 
-        darkDialogBuilder()
-            .setTitle("Achievements")
-            .setView(scroll)
-            .setPositiveButton("Close") { _, _ -> resumeFromMenu() }
-            .setOnCancelListener { resumeFromMenu() }
-            .show()
+        XmbDialog.show(
+            activity = this,
+            title = "Achievements",
+            iconAsset = Xmb.ICON_ACHIEVEMENTS_INGAME,
+            customContent = scroll,
+            primaryLabel = "Close",
+            onPrimary = { resumeFromMenu() },
+            onCancel = { resumeFromMenu() }
+        )
     }
 
     private fun startAchievementPolling() {

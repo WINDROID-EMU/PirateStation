@@ -1,7 +1,6 @@
 package com.duckstation.android
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -317,9 +316,11 @@ class MainActivity : Activity() {
                 })
                 items.add(XmbItem("Sobre", "PirateStation • Créditos e links",
                     "INFO", Color.WHITE, iconAsset = Xmb.ICON_GAMES) {
-                    val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle("Sobre o PirateStation")
-                        .setMessage(
+                    XmbDialog.show(
+                        activity = this,
+                        title = "Sobre o PirateStation",
+                        iconAsset = Xmb.ICON_GAMES,
+                        message =
                             "Emulador de PlayStation 1 baseado no DuckStation.\n\n" +
                             "Créditos:\n" +
                             "• DuckStation (Connor McLaughlin / stenzek):\n" +
@@ -329,14 +330,10 @@ class MainActivity : Activity() {
                             "• PirateStation (WINDROID-EMU):\n" +
                             "  https://github.com/WINDROID-EMU/PirateStation\n\n" +
                             "• Canal no YouTube:\n" +
-                            "  https://www.youtube.com/@ACASADOEMULADOR"
-                        )
-                        .setPositiveButton("OK", null)
-                        .show()
-                    dialog.findViewById<TextView>(android.R.id.message)?.let { msgView ->
-                        android.text.util.Linkify.addLinks(msgView, android.text.util.Linkify.WEB_URLS)
-                        msgView.movementMethod = android.text.method.LinkMovementMethod.getInstance()
-                    }
+                            "  https://www.youtube.com/@ACASADOEMULADOR",
+                        linkify = true,
+                        primaryLabel = "OK"
+                    )
                 })
             }
         }
@@ -373,38 +370,47 @@ class MainActivity : Activity() {
     private fun showCoverDownloadDialog() {
         val prefs = PrefsHelper.prefs(this)
         val coversDir = XmbCovers.directory(this)
-        val urlsInput = EditText(this).apply {
+        val urlsInput = XmbDialog.styleInput(this, EditText(this).apply {
             val saved = prefs.getString(PrefsHelper.KEY_COVER_URLS, "") ?: ""
             setText(saved.ifBlank { DEFAULT_COVER_URLS })
             hint = "https://exemplo.com/capas/\${serial}.png"
             minLines = 3
             maxLines = 6
             gravity = Gravity.TOP or Gravity.START
-        }
-        val serialNames = CheckBox(this).apply {
+        })
+        val serialNames = XmbDialog.styleCheckBox(this, CheckBox(this).apply {
             text = "Salvar com o serial no nome do arquivo"
             isChecked = prefs.getBoolean(PrefsHelper.KEY_COVER_URLS_SERIAL, true)
-        }
+        })
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
             addView(TextView(this@MainActivity).apply {
                 text = "Um modelo de URL por linha. Variáveis: \${title}, \${filetitle}, \${serial}."
                 textSize = 12f
+                typeface = Xmb.regular(this@MainActivity)
+                setTextColor(0xCCFFFFFF.toInt())
+                setPadding(0, 0, 0, dp(6))
             })
             addView(urlsInput)
-            addView(serialNames)
+            addView(serialNames, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            })
             addView(TextView(this@MainActivity).apply {
                 text = "Pasta de capas: ${coversDir.absolutePath}"
                 textSize = 11f
-                setPadding(0, dp(8), 0, 0)
+                typeface = Xmb.regular(this@MainActivity)
+                setTextColor(0x99FFFFFF.toInt())
+                setPadding(0, dp(6), 0, 0)
             })
         }
 
-        AlertDialog.Builder(this)
-            .setTitle("Baixar Capas")
-            .setView(container)
-            .setPositiveButton("Baixar") { _, _ ->
+        XmbDialog.show(
+            activity = this,
+            title = "Baixar Capas",
+            iconAsset = Xmb.ICON_SCRAPER,
+            customContent = container,
+            primaryLabel = "Baixar",
+            onPrimary = {
                 val text = urlsInput.text.toString()
                 val urls = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
                 prefs.edit()
@@ -413,12 +419,12 @@ class MainActivity : Activity() {
                     .apply()
                 if (urls.isEmpty()) {
                     Toast.makeText(this, "Informe ao menos uma URL", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
+                } else {
+                    downloadCovers(urls.toTypedArray(), serialNames.isChecked)
                 }
-                downloadCovers(urls.toTypedArray(), serialNames.isChecked)
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+            },
+            secondaryLabel = "Cancelar"
+        )
     }
 
     private fun downloadCovers(urls: Array<String>, useSerial: Boolean) {
@@ -480,12 +486,15 @@ class MainActivity : Activity() {
     }
 
     private fun showAchievementsStatusDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("RetroAchievements")
-            .setMessage(achievementsStatusText())
-            .setPositiveButton("Abrir Ajustes") { _, _ -> openSettings(6) }
-            .setNegativeButton("Fechar", null)
-            .show()
+        XmbDialog.show(
+            activity = this,
+            title = "RetroAchievements",
+            iconAsset = Xmb.ICON_ACHIEVEMENTS,
+            message = achievementsStatusText(),
+            primaryLabel = "Abrir Ajustes",
+            onPrimary = { openSettings(6) },
+            secondaryLabel = "Fechar"
+        )
     }
 
     private fun openSettings(category: Int = 0) {
@@ -509,12 +518,15 @@ class MainActivity : Activity() {
 
     private fun checkStoragePermission() {
         if (!Environment.isExternalStorageManager()) {
-            AlertDialog.Builder(this)
-                .setTitle("Acesso ao Armazenamento")
-                .setMessage("Conceda acesso a todos os arquivos para o DuckStation ler suas pastas de jogos de PS1.")
-                .setPositiveButton("Conceder") { _, _ -> openStoragePermissionSettings() }
-                .setNegativeButton("Depois", null)
-                .show()
+            XmbDialog.show(
+                activity = this,
+                title = "Acesso ao Armazenamento",
+                iconAsset = Xmb.ICON_ADVANCED,
+                message = "Conceda acesso a todos os arquivos para o DuckStation ler suas pastas de jogos de PS1.",
+                primaryLabel = "Conceder",
+                onPrimary = { openStoragePermissionSettings() },
+                secondaryLabel = "Depois"
+            )
         }
     }
 

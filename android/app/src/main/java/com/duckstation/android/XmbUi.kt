@@ -1,6 +1,8 @@
 package com.duckstation.android
 
 import android.animation.ValueAnimator
+import android.app.Activity
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -13,18 +15,24 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.method.LinkMovementMethod
+import android.text.util.Linkify
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -997,5 +1005,279 @@ class Ps1CoverView(context: Context) : View(context) {
         paint.color = 0x99FFFFFF.toInt()
         canvas.drawPath(rounded, paint)
         paint.style = Paint.Style.FILL
+    }
+}
+
+/**
+ * Native PS3 XMB-styled translucent glass dialog used across the frontend and in-game pause menu.
+ */
+object XmbDialog {
+
+    fun styleInput(context: Context, editText: EditText): EditText = editText.apply {
+        val d = context.resources.displayMetrics.density
+        typeface = Xmb.regular(context)
+        textSize = 14f
+        setTextColor(Color.WHITE)
+        setHintTextColor(0x88FFFFFF.toInt())
+        background = GradientDrawable().apply {
+            cornerRadius = 6f * d
+            setColor(0x22FFFFFF)
+            setStroke((1f * d).toInt().coerceAtLeast(1), 0x55FFFFFF)
+        }
+        setPadding((12f * d).toInt(), (9f * d).toInt(), (12f * d).toInt(), (9f * d).toInt())
+    }
+
+    fun styleCheckBox(context: Context, checkBox: CheckBox): CheckBox = checkBox.apply {
+        typeface = Xmb.regular(context)
+        textSize = 13.5f
+        setTextColor(0xE6FFFFFF.toInt())
+        Xmb.shadow(this)
+    }
+
+    fun show(
+        activity: Activity,
+        title: String,
+        iconAsset: String? = null,
+        message: String? = null,
+        linkify: Boolean = false,
+        customContent: View? = null,
+        cancelable: Boolean = true,
+        primaryLabel: String? = null,
+        dismissOnPrimary: Boolean = true,
+        onPrimary: ((Dialog) -> Unit)? = null,
+        neutralLabel: String? = null,
+        onNeutral: (() -> Unit)? = null,
+        secondaryLabel: String? = null,
+        onSecondary: (() -> Unit)? = null,
+        onCancel: (() -> Unit)? = null,
+        widthFraction: Float = 0.62f
+    ): Dialog {
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCancelable(cancelable)
+        dialog.setCanceledOnTouchOutside(cancelable)
+        if (onCancel != null) {
+            dialog.setOnCancelListener { onCancel() }
+        }
+
+        val d = activity.resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * d).toInt()
+
+        val cardBg = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xEB0E2244.toInt(), 0xEB060F22.toInt())
+        ).apply {
+            cornerRadius = dp(10f).toFloat()
+            setStroke(dp(1f).coerceAtLeast(1), 0x80FFFFFF.toInt())
+        }
+
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            setPadding(dp(20f), dp(16f), dp(20f), dp(16f))
+            elevation = dp(16f).toFloat()
+        }
+
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        iconAsset?.let { asset ->
+            XmbGlyphs.bitmap(activity, asset)?.let { bmp ->
+                header.addView(ImageView(activity).apply {
+                    setImageBitmap(bmp)
+                    layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f)).apply {
+                        rightMargin = dp(10f)
+                    }
+                })
+            }
+        }
+        header.addView(TextView(activity).apply {
+            text = title
+            textSize = 17f
+            typeface = Xmb.bold(activity)
+            setTextColor(Color.WHITE)
+            Xmb.shadow(this)
+        })
+        card.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        card.addView(View(activity).apply {
+            setBackgroundColor(0x38FFFFFF)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1f).coerceAtLeast(1)).apply {
+            topMargin = dp(10f)
+            bottomMargin = dp(12f)
+        })
+
+        if (message != null) {
+            val scroll = ScrollView(activity)
+            val msgView = TextView(activity).apply {
+                text = message
+                textSize = 13.5f
+                lineHeight = dp(19f)
+                typeface = Xmb.regular(activity)
+                setTextColor(0xE6FFFFFF.toInt())
+                Xmb.shadow(this)
+                if (linkify) {
+                    setLinkTextColor(0xFF74B9FF.toInt())
+                    Linkify.addLinks(this, Linkify.WEB_URLS)
+                    movementMethod = LinkMovementMethod.getInstance()
+                }
+            }
+            scroll.addView(msgView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val maxBodyH = (activity.resources.displayMetrics.heightPixels * 0.48f).toInt()
+            card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (message.length > 260) height = maxBodyH
+                if (customContent != null) bottomMargin = dp(10f)
+            })
+        }
+
+        if (customContent != null) {
+            val maxCustomH = (activity.resources.displayMetrics.heightPixels * 0.56f).toInt()
+            val wrapper = if (customContent is ScrollView) {
+                customContent
+            } else {
+                ScrollView(activity).apply {
+                    addView(customContent, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }
+            }
+            card.addView(wrapper, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                // Constrain tall custom views (cheats, achievements, save states) so buttons stay visible on landscape phones.
+                if (customContent is ScrollView) height = maxCustomH
+            })
+        }
+
+        val hasAnyButton = primaryLabel != null || neutralLabel != null || secondaryLabel != null
+        if (hasAnyButton) {
+            val buttonsRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(0, dp(16f), 0, 0)
+            }
+
+            fun addButton(label: String, primary: Boolean, dismissOnClick: Boolean, action: (() -> Unit)?) {
+                val btnBg = GradientDrawable().apply {
+                    cornerRadius = dp(6f).toFloat()
+                    setColor(if (primary) 0x38FFFFFF else 0x16FFFFFF)
+                    setStroke(dp(1f).coerceAtLeast(1), if (primary) Color.WHITE else 0x55FFFFFF)
+                }
+                val btn = TextView(activity).apply {
+                    text = label
+                    textSize = 13f
+                    typeface = if (primary) Xmb.bold(activity) else Xmb.regular(activity)
+                    setTextColor(if (primary) Color.WHITE else 0xDDFFFFFF.toInt())
+                    Xmb.shadow(this)
+                    background = btnBg
+                    gravity = Gravity.CENTER
+                    setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        XmbSound.select(activity)
+                        if (dismissOnClick)
+                            dialog.dismiss()
+                        action?.invoke()
+                    }
+                }
+                buttonsRow.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = dp(10f)
+                })
+            }
+
+            if (neutralLabel != null)
+                addButton(neutralLabel, primary = false, dismissOnClick = true, action = onNeutral)
+            if (secondaryLabel != null)
+                addButton(secondaryLabel, primary = false, dismissOnClick = true, action = onSecondary)
+            if (primaryLabel != null)
+                addButton(primaryLabel, primary = true, dismissOnClick = dismissOnPrimary, action = { onPrimary?.invoke(dialog) })
+
+            card.addView(buttonsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        val width = (activity.resources.displayMetrics.widthPixels * widthFraction).toInt()
+            .coerceIn(dp(320f), dp(580f))
+        dialog.setContentView(card, LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT))
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.62f)
+            setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
+        return dialog
+    }
+
+    fun showItems(
+        activity: Activity,
+        title: String,
+        iconAsset: String? = null,
+        items: Array<String>,
+        selectedIndex: Int = -1,
+        cancelLabel: String? = "Cancelar",
+        onCancel: (() -> Unit)? = null,
+        onSelected: (Int) -> Unit
+    ): Dialog {
+        val d = activity.resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * d).toInt()
+
+        lateinit var dialog: Dialog
+        val listLayout = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        items.forEachIndexed { idx, label ->
+            val active = idx == selectedIndex
+            val rowBg = GradientDrawable().apply {
+                cornerRadius = dp(6f).toFloat()
+                setColor(if (active) 0x36FFFFFF else 0x12FFFFFF)
+                setStroke(dp(1f).coerceAtLeast(1), if (active) Color.WHITE else 0x33FFFFFF)
+            }
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rowBg
+                setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    XmbSound.select(activity)
+                    dialog.dismiss()
+                    onSelected(idx)
+                }
+            }
+            row.addView(TextView(activity).apply {
+                text = label
+                textSize = 14f
+                typeface = if (active) Xmb.bold(activity) else Xmb.regular(activity)
+                setTextColor(if (active) Color.WHITE else 0xDDFFFFFF.toInt())
+                Xmb.shadow(this)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            if (active) {
+                row.addView(TextView(activity).apply {
+                    text = "●"
+                    textSize = 12f
+                    setTextColor(Xmb.ACCENT)
+                    Xmb.shadow(this)
+                })
+            }
+
+            listLayout.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (idx > 0) topMargin = dp(6f)
+            })
+        }
+
+        val scroll = ScrollView(activity).apply {
+            addView(listLayout, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        dialog = show(
+            activity = activity,
+            title = title,
+            iconAsset = iconAsset,
+            customContent = scroll,
+            secondaryLabel = cancelLabel,
+            onSecondary = onCancel,
+            onCancel = onCancel
+        )
+        return dialog
     }
 }

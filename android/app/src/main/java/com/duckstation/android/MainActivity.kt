@@ -313,7 +313,7 @@ class MainActivity : Activity() {
                 items.add(XmbItem("BIOS", "Seleção e status da BIOS do PS1",
                     "BIOS", Color.WHITE, iconAsset = Xmb.ICON_SYSTEM) { openSettings(1) })
                 items.add(XmbItem("Console", "Região, CPU e hardware do console",
-                    "PS1", Color.WHITE, iconAsset = Xmb.ICON_GAMES) { openSettings(2) })
+                    "PS1", Color.WHITE, iconAsset = Xmb.ICON_CONSOLE) { openSettings(2) })
                 items.add(XmbItem("Biblioteca", "Pastas de jogos e capas",
                     "DIR", Color.WHITE, iconAsset = Xmb.ICON_SCRAPER) { openSettings(3) })
                 items.add(XmbItem("Gráficos", "Renderizador, resolução, PGXP e tela",

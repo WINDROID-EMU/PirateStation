@@ -93,6 +93,7 @@ object Xmb {
     const val ICON_UPDATES = "xmb/menu/updates.png"
     const val ICON_UPDATE_CHECK = "xmb/menu/update_check.png"
     const val ICON_ABOUT = "xmb/menu/about.png"
+    const val ICON_CONSOLE = "xmb/menu/console.png"
     const val ICON_NETWORK = "xmb/menu/network.png"
     const val ICON_QUIT = "xmb/menu/quit.png"
     const val ICON_RESTART = "xmb/menu/restart.png"

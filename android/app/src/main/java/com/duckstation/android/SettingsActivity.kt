@@ -57,7 +57,7 @@ class SettingsActivity : Activity() {
     )
     // XMB menu icons from the reference theme (free floating white line art).
     private val categoryIcons = listOf(
-        Xmb.ICON_ADVANCED, Xmb.ICON_SYSTEM, Xmb.ICON_GAMES, Xmb.ICON_SCRAPER, Xmb.ICON_UI,
+        Xmb.ICON_ADVANCED, Xmb.ICON_SYSTEM, Xmb.ICON_CONSOLE, Xmb.ICON_SCRAPER, Xmb.ICON_UI,
         Xmb.ICON_UI, Xmb.ICON_ACHIEVEMENTS, Xmb.ICON_SOUND, Xmb.ICON_FOLDER, Xmb.ICON_CONTROLLERS
     )
 

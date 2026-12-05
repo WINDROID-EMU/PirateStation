@@ -82,4 +82,13 @@ object NativeLib {
         memcard2Type: Int
     )
     external fun nativeScanGames(dirs: Array<String>, invalidateCache: Boolean): Array<String>
+    external fun nativeApplyTextureSettings(
+        enableReplacements: Boolean,
+        enableVramWriteReplacements: Boolean,
+        preloadTextures: Boolean,
+        dumpTextures: Boolean,
+        dumpVramWrites: Boolean,
+        texturesDir: String
+    )
+    external fun nativeGetTexturesDir(): String
 }

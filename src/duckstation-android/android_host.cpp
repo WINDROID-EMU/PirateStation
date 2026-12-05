@@ -101,6 +101,13 @@ struct State
   int cpu_mode = 2;
   int memcard1_type = 2;
   int memcard2_type = 0;
+
+  bool enable_texture_replacements = false;
+  bool enable_vram_write_replacements = false;
+  bool preload_textures = false;
+  bool dump_textures = false;
+  bool dump_vram_writes = false;
+  std::string textures_dir;
 };
 
 State s_state;
@@ -193,6 +200,20 @@ void ApplyDefaultSettings()
   si->SetStringValue(Settings::CONTROLLER_PORTS_SECTION_NAME, "MultitapMode",
                      Settings::GetMultitapModeName(MultitapMode::Disabled));
   si->SetBoolValue(Settings::BIOS_SECTION_NAME, "PatchFastBoot", s_state.fast_boot);
+
+  si->SetBoolValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "EnableTextureReplacements",
+                   s_state.enable_texture_replacements);
+  si->SetBoolValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "EnableVRAMWriteReplacements",
+                   s_state.enable_vram_write_replacements);
+  si->SetBoolValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "PreloadTextures", s_state.preload_textures);
+  si->SetBoolValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "DumpTextures", s_state.dump_textures);
+  si->SetBoolValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "DumpVRAMWrites", s_state.dump_vram_writes);
+  if (!s_state.textures_dir.empty())
+  {
+    si->SetStringValue(EmuFolders::CONFIG_SECTION_NAME, "Textures", s_state.textures_dir.c_str());
+    EmuFolders::Textures = s_state.textures_dir;
+    EmuFolders::EnsureFoldersExist();
+  }
   si->SetBoolValue(Settings::LOGGING_SECTION_NAME, "LogToConsole", true);
   si->SetStringValue(Settings::LOGGING_SECTION_NAME, "LogLevel", Settings::GetLogLevelName(Log::Level::Info));
 }
@@ -678,6 +699,48 @@ std::vector<std::string> ScanGameDirectories(const std::vector<std::string>& dir
   }
 
   return results;
+}
+
+void ApplyTextureSettings(bool enable_replacements, bool enable_vram_write_replacements, bool preload_textures,
+                          bool dump_textures, bool dump_vram_writes, const std::string& textures_dir)
+{
+  s_state.enable_texture_replacements = enable_replacements;
+  s_state.enable_vram_write_replacements = enable_vram_write_replacements;
+  s_state.preload_textures = preload_textures;
+  s_state.dump_textures = dump_textures;
+  s_state.dump_vram_writes = dump_vram_writes;
+  if (!textures_dir.empty())
+    s_state.textures_dir = textures_dir;
+
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Core::SetBaseBoolSettingValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "EnableTextureReplacements",
+                                enable_replacements);
+  Core::SetBaseBoolSettingValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "EnableVRAMWriteReplacements",
+                                enable_vram_write_replacements);
+  Core::SetBaseBoolSettingValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "PreloadTextures", preload_textures);
+  Core::SetBaseBoolSettingValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "DumpTextures", dump_textures);
+  Core::SetBaseBoolSettingValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "DumpVRAMWrites", dump_vram_writes);
+  if (!s_state.textures_dir.empty())
+  {
+    Core::SetBaseStringSettingValue(EmuFolders::CONFIG_SECTION_NAME, "Textures", s_state.textures_dir.c_str());
+    EmuFolders::Textures = s_state.textures_dir;
+    EmuFolders::EnsureFoldersExist();
+  }
+  Host::CommitBaseSettingChanges();
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::ApplySettings(true);
+  });
+}
+
+std::string GetTexturesDir()
+{
+  if (!s_state.textures_dir.empty())
+    return s_state.textures_dir;
+  return EmuFolders::Textures;
 }
 
 } // namespace AndroidHost

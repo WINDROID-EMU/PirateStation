@@ -215,4 +215,18 @@ JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeScan
   return result;
 }
 
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyTextureSettings(
+  JNIEnv* env, jobject /*thiz*/, jboolean enable_replacements, jboolean enable_vram_write_replacements,
+  jboolean preload_textures, jboolean dump_textures, jboolean dump_vram_writes, jstring textures_dir)
+{
+  AndroidHost::ApplyTextureSettings(enable_replacements == JNI_TRUE, enable_vram_write_replacements == JNI_TRUE,
+                                      preload_textures == JNI_TRUE, dump_textures == JNI_TRUE,
+                                      dump_vram_writes == JNI_TRUE, JStringToStdString(env, textures_dir));
+}
+
+JNIEXPORT jstring JNICALL Java_com_duckstation_android_NativeLib_nativeGetTexturesDir(JNIEnv* env, jobject /*thiz*/)
+{
+  return env->NewStringUTF(AndroidHost::GetTexturesDir().c_str());
+}
+
 } // extern "C"

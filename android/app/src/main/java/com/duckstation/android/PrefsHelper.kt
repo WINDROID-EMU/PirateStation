@@ -1,0 +1,100 @@
+package com.duckstation.android
+
+import android.content.Context
+import android.content.SharedPreferences
+
+object PrefsHelper {
+    const val PREFS_NAME = "duckstation_prefs"
+
+    const val KEY_GAME_DIRS = "game_dirs"
+    const val KEY_BIOS_NAME = "bios_name"
+    const val KEY_RENDERER = "renderer"
+    const val KEY_AUDIO_BACKEND = "audio_backend"
+    const val KEY_AUDIO_VOLUME = "audio_volume"
+    const val KEY_AUDIO_MUTED = "audio_muted"
+    const val KEY_RES_SCALE = "res_scale"
+    const val KEY_TEX_FILTER = "tex_filter"
+    const val KEY_ASPECT_RATIO = "aspect_ratio"
+    const val KEY_PGXP = "pgxp"
+    const val KEY_WIDESCREEN = "widescreen"
+    const val KEY_TRUE_COLOR = "true_color"
+    const val KEY_FAST_BOOT = "fast_boot"
+    const val KEY_SHOW_FPS = "show_fps"
+    const val KEY_ANALOG_CONTROLLER = "analog_controller"
+    const val KEY_CONSOLE_REGION = "console_region"
+    const val KEY_CPU_MODE = "cpu_mode"
+    const val KEY_MEMCARD1 = "memcard1"
+    const val KEY_MEMCARD2 = "memcard2"
+    const val KEY_SHOW_TOUCH_CONTROLS = "show_touch_controls"
+
+    val RESOLUTION_SCALES = intArrayOf(1, 2, 3, 4, 5, 6, 8)
+    val RESOLUTION_LABELS = arrayOf(
+        "1x Native",
+        "2x (480p)",
+        "3x (720p)",
+        "4x (960p)",
+        "5x (1080p)",
+        "6x",
+        "8x"
+    )
+    val TEXTURE_FILTER_LABELS = arrayOf("Nearest", "Bilinear", "Sharp Bilinear", "xBR")
+    val ASPECT_RATIO_LABELS = arrayOf("Auto (Game Native)", "4:3", "16:9", "Match Window")
+    val RENDERER_LABELS = arrayOf("OpenGL ES 3", "Vulkan", "Software")
+    val AUDIO_BACKEND_LABELS = arrayOf("AAudio (Cubeb)", "SDL", "Null (Mute)")
+    val CONSOLE_REGION_LABELS = arrayOf("Auto-Detect", "NTSC-J (Japan)", "NTSC-U/C (North America)", "PAL (Europe)")
+    val CPU_MODE_LABELS = arrayOf("Interpreter", "Cached Interpreter", "Recompiler")
+    val MEMCARD_TYPE_LABELS = arrayOf(
+        "None",
+        "Shared (Per-Card)",
+        "Per-Game (Title)",
+        "Per-Game (Serial)",
+        "Non-Persistent"
+    )
+
+    fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun getGameDirs(context: Context): MutableSet<String> =
+        prefs(context).getStringSet(KEY_GAME_DIRS, emptySet())?.toMutableSet() ?: mutableSetOf()
+
+    fun setGameDirs(context: Context, dirs: Set<String>) {
+        prefs(context).edit().putStringSet(KEY_GAME_DIRS, dirs.toSet()).apply()
+    }
+
+    fun applyAllSettingsToNative(context: Context) {
+        val p = prefs(context)
+        val renderer = p.getInt(KEY_RENDERER, NativeLib.RENDERER_OPENGL_ES)
+        val audioBackend = p.getInt(KEY_AUDIO_BACKEND, NativeLib.AUDIO_AAUDIO)
+        val audioVolume = p.getInt(KEY_AUDIO_VOLUME, 100)
+        val audioMuted = p.getBoolean(KEY_AUDIO_MUTED, false)
+        val resScale = p.getInt(KEY_RES_SCALE, 1)
+        val texFilter = p.getInt(KEY_TEX_FILTER, 0)
+        val aspectRatio = p.getInt(KEY_ASPECT_RATIO, 0)
+        val pgxp = p.getBoolean(KEY_PGXP, false)
+        val widescreen = p.getBoolean(KEY_WIDESCREEN, false)
+        val trueColor = p.getBoolean(KEY_TRUE_COLOR, true)
+        val fastBoot = p.getBoolean(KEY_FAST_BOOT, false)
+        val showFps = p.getBoolean(KEY_SHOW_FPS, false)
+        val analogController = p.getBoolean(KEY_ANALOG_CONTROLLER, true)
+        val consoleRegion = p.getInt(KEY_CONSOLE_REGION, 0)
+        val cpuMode = p.getInt(KEY_CPU_MODE, 2)
+        val memcard1 = p.getInt(KEY_MEMCARD1, 2)
+        val memcard2 = p.getInt(KEY_MEMCARD2, 0)
+
+        NativeLib.nativeSetRenderer(renderer)
+        NativeLib.nativeSetAudioBackend(audioBackend)
+        NativeLib.nativeApplyAudioSettings(audioVolume, audioMuted)
+        NativeLib.nativeApplyConsoleSettings(consoleRegion, cpuMode, memcard1, memcard2)
+        NativeLib.nativeApplyGraphicsSettings(
+            resScale,
+            texFilter,
+            pgxp,
+            widescreen,
+            aspectRatio,
+            trueColor,
+            showFps,
+            showFps
+        )
+        NativeLib.nativeApplySystemSettings(fastBoot, analogController)
+    }
+}

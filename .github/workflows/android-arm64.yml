@@ -1,0 +1,86 @@
+name: Build Android ARM64-v8a APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  ANDROID_COMPILE_SDK: "34"
+  ANDROID_BUILD_TOOLS: "34.0.0"
+  ANDROID_NDK_VERSION: "28.2.13676358"
+  ANDROID_CMAKE_VERSION: "3.31.6"
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK, CMake, and Android Platform 34
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;${ANDROID_CMAKE_VERSION}"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Cache libshaderc_shared.so
+        id: cache-shaderc
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libshaderc_shared.so
+          key: shaderc-arm64-${{ env.ANDROID_NDK_VERSION }}
+
+      - name: Build libshaderc_shared.so from NDK (arm64-v8a)
+        if: steps.cache-shaderc.outputs.cache-hit != 'true'
+        run: |
+          if [ ! -f android/app/src/main/jniLibs/arm64-v8a/libshaderc_shared.so ]; then
+            NDK_DIR="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+            mkdir -p /tmp/shaderc-build/jni android/app/src/main/jniLibs/arm64-v8a
+            printf 'include %s/sources/third_party/shaderc/Android.mk\n' "$NDK_DIR" > /tmp/shaderc-build/jni/Android.mk
+            printf 'APP_ABI := arm64-v8a\nAPP_PLATFORM := android-30\nAPP_STL := c++_shared\n' > /tmp/shaderc-build/jni/Application.mk
+            "${NDK_DIR}/ndk-build" -C /tmp/shaderc-build -j"$(nproc)" libshaderc_combined
+            TOOLCHAIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            "${TOOLCHAIN}/clang++" --target=aarch64-none-linux-android30 -shared \
+              -Wl,-soname,libshaderc_shared.so \
+              -Wl,--whole-archive /tmp/shaderc-build/libs/c++_shared/arm64-v8a/libshaderc.a -Wl,--no-whole-archive \
+              -o android/app/src/main/jniLibs/arm64-v8a/libshaderc_shared.so -lm
+            "${TOOLCHAIN}/llvm-strip" --strip-unneeded android/app/src/main/jniLibs/arm64-v8a/libshaderc_shared.so
+          fi
+
+      - name: Build Android APKs (Debug & Release)
+        run: gradle -p android assembleDebug assembleRelease --no-daemon
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: duckstation-android-arm64-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK (Unsigned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: duckstation-android-arm64-release
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

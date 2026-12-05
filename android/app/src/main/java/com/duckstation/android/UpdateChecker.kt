@@ -25,6 +25,7 @@ object UpdateChecker {
 
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
+    private const val PREF_LAST_NOTIFIED_BUILD = "last_notified_update_build"
 
     private data class ReleaseInfo(
         val buildNumber: Int,
@@ -55,9 +56,18 @@ object UpdateChecker {
                 if (!hasUpdate)
                     return@Thread
 
+                val latestRelease = release!!
+                if (!manual) {
+                    val prefs = PrefsHelper.prefs(activity)
+                    val lastNotified = prefs.getInt(PREF_LAST_NOTIFIED_BUILD, 0)
+                    if (latestRelease.buildNumber <= lastNotified)
+                        return@Thread
+                    prefs.edit().putInt(PREF_LAST_NOTIFIED_BUILD, latestRelease.buildNumber).apply()
+                }
+
                 activity.runOnUiThread {
                     if (!activity.isFinishing && !activity.isDestroyed)
-                        showUpdateAvailableDialog(activity, release!!)
+                        showUpdateAvailableDialog(activity, latestRelease)
                 }
             } catch (_: Exception) {
                 // Only notify when an update is available.

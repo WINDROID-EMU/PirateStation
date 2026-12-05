@@ -114,15 +114,94 @@ object UpdateChecker {
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "PirateStation-Android/${BuildConfig.VERSION_NAME}")
         }
-        return try {
+        try {
             val code = conn.responseCode
-            if (code !in 200..299)
+            if (code in 200..299) {
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                return parseRelease(JSONObject(body))
+            }
+            if (code != 403 && code != 429)
                 throw IllegalStateException("HTTP $code")
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parseRelease(JSONObject(body))
         } finally {
             conn.disconnect()
         }
+        return fetchLatestReleaseFromWeb()
+    }
+
+    private fun fetchLatestReleaseFromWeb(): ReleaseInfo? {
+        val latestUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest"
+        val conn = (URL(latestUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "PirateStation-Android/${BuildConfig.VERSION_NAME}")
+        }
+        val tagUrl = try {
+            val code = conn.responseCode
+            when (code) {
+                in 301..308 -> conn.getHeaderField("Location")
+                    ?: throw IllegalStateException("Redirect sem Location (HTTP $code)")
+                in 200..299 -> conn.url.toString()
+                else -> throw IllegalStateException("HTTP $code")
+            }
+        } finally {
+            conn.disconnect()
+        }
+
+        val tagName = tagUrl.substringAfterLast('/').substringBefore('?').trim()
+        if (tagName.isEmpty() || tagName == "latest")
+            return null
+
+        val buildNumber = Regex("(\\d+)").find(tagName)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val assetsUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/expanded_assets/$tagName"
+        val assetsConn = (URL(assetsUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "PirateStation-Android/${BuildConfig.VERSION_NAME}")
+        }
+        val html = try {
+            val code = assetsConn.responseCode
+            if (code !in 200..299)
+                throw IllegalStateException("HTTP $code")
+            assetsConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            assetsConn.disconnect()
+        }
+
+        val apkRegex = Regex("href=\"([^\"]*/releases/download/[^\"]+\\.apk)\"", RegexOption.IGNORE_CASE)
+        var bestName = ""
+        var bestUrl = ""
+        for (match in apkRegex.findAll(html)) {
+            val href = match.groupValues[1]
+            val name = href.substringAfterLast('/')
+            val fullUrl = if (href.startsWith("http")) href else "https://github.com$href"
+            val isUnsigned = name.contains("unsigned", ignoreCase = true)
+            if (!isUnsigned) {
+                bestName = name
+                bestUrl = fullUrl
+                break
+            } else if (bestUrl.isEmpty()) {
+                bestName = name
+                bestUrl = fullUrl
+            }
+        }
+
+        if (bestUrl.isEmpty())
+            return null
+
+        return ReleaseInfo(
+            buildNumber = buildNumber,
+            tagName = tagName,
+            releaseName = "PirateStation ($tagName)",
+            releaseNotes = "",
+            htmlUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/$tagName",
+            apkName = bestName,
+            apkUrl = bestUrl,
+            apkSizeBytes = 0L
+        )
     }
 
     private fun parseRelease(json: JSONObject): ReleaseInfo? {

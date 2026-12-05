@@ -51,7 +51,7 @@ object PrefsHelper {
         "8x"
     )
     val TEXTURE_FILTER_LABELS = arrayOf("Nearest", "Bilinear", "Sharp Bilinear", "xBR")
-    val ASPECT_RATIO_LABELS = arrayOf("Auto (Game Native)", "4:3", "16:9", "Match Window")
+    val ASPECT_RATIO_LABELS = arrayOf("Auto (Game Native)", "4:3", "16:9", "Fullscreen (Stretch To Fill)")
     val RENDERER_LABELS = arrayOf("OpenGL ES 3", "Vulkan", "Software")
     val AUDIO_BACKEND_LABELS = arrayOf("AAudio (Cubeb)", "SDL", "Null (Mute)")
     val CONSOLE_REGION_LABELS = arrayOf("Auto-Detect", "NTSC-J (Japan)", "NTSC-U/C (North America)", "PAL (Europe)")
@@ -153,5 +153,21 @@ object PrefsHelper {
             achievementsNotifications,
             true
         )
+    }
+
+    /** Copies bundled chtdb databases (cheats.zip, patches.zip) from assets into filesDir/resources. */
+    fun ensureResourcesExtracted(context: Context) {
+        val resourcesDir = File(context.filesDir, "resources").apply { mkdirs() }
+        for (name in listOf("cheats.zip", "patches.zip")) {
+            val dest = File(resourcesDir, name)
+            if (dest.exists() && dest.length() > 0L)
+                continue
+            try {
+                context.assets.open("resources/$name").use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 }

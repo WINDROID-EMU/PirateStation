@@ -85,6 +85,18 @@ void SetTurbo(bool enabled);
 /// Toggles DuckStation's built-in FullscreenUI cheats menu.
 void ToggleCheatsMenu();
 
+/// Returns whether cheats are enabled in the active game/base settings.
+bool IsCheatsEnabled();
+
+/// Enables or disables cheats and reloads active cheats for the running game.
+void SetCheatsEnabled(bool enabled);
+
+/// Returns formatted cheat entries for the running game from chtdb and user .cht files.
+std::vector<std::string> GetCheatList();
+
+/// Enables or disables a specific cheat (and optional choice value) and reloads active cheats.
+void SetCheatEnabled(const std::string& name, bool enabled, int option_value);
+
 /// Applies console, CPU, and memory card settings (and live-reloads if system is running).
 void ApplyConsoleSettings(int region_index, int cpu_mode_index, int memcard1_type, int memcard2_type);
 

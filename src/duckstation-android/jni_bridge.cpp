@@ -380,6 +380,38 @@ JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeToggleCheats
   AndroidHost::ToggleCheatsMenu();
 }
 
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeIsCheatsEnabled(JNIEnv* /*env*/, jobject /*thiz*/)
+{
+  return AndroidHost::IsCheatsEnabled() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeSetCheatsEnabled(JNIEnv* /*env*/, jobject /*thiz*/,
+                                                                                   jboolean enabled)
+{
+  AndroidHost::SetCheatsEnabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeGetCheatList(JNIEnv* env, jobject /*thiz*/)
+{
+  const std::vector<std::string> entries = AndroidHost::GetCheatList();
+  jclass string_class = env->FindClass("java/lang/String");
+  jobjectArray result = env->NewObjectArray(static_cast<jsize>(entries.size()), string_class, nullptr);
+  for (size_t i = 0; i < entries.size(); i++)
+  {
+    jstring jentry = env->NewStringUTF(entries[i].c_str());
+    env->SetObjectArrayElement(result, static_cast<jsize>(i), jentry);
+    env->DeleteLocalRef(jentry);
+  }
+  return result;
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeSetCheatEnabled(JNIEnv* env, jobject /*thiz*/,
+                                                                                  jstring name, jboolean enabled,
+                                                                                  jint option_value)
+{
+  AndroidHost::SetCheatEnabled(JStringToStdString(env, name), enabled == JNI_TRUE, static_cast<int>(option_value));
+}
+
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyConsoleSettings(
   JNIEnv* /*env*/, jobject /*thiz*/, jint region_index, jint cpu_mode_index, jint memcard1_type, jint memcard2_type)
 {

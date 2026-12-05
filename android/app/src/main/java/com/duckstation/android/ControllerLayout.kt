@@ -2,7 +2,7 @@ package com.duckstation.android
 
 import android.content.Context
 
-enum class ControlShape { RECT, OVAL, STICK }
+enum class ControlShape { RECT, OVAL, STICK, DPAD }
 
 /**
  * One control of the virtual PlayStation pad, positioned on the 1920x1080 reference grid of the
@@ -54,14 +54,8 @@ object ControllerLayout {
             R.drawable.btn_r1, NativeLib.BTN_R1),
         ControlSpec("r2", "R2", 1800f, 95f, 150f, 140f, ControlShape.RECT,
             R.drawable.btn_r2, NativeLib.BTN_R2),
-        ControlSpec("up", "▲", 240f, 365f, 115f, 145f, ControlShape.RECT,
-            R.drawable.btn_dpad_up, NativeLib.BTN_UP),
-        ControlSpec("left", "◀", 125f, 480f, 145f, 130f, ControlShape.RECT,
-            R.drawable.btn_dpad_left, NativeLib.BTN_LEFT),
-        ControlSpec("right", "▶", 355f, 480f, 145f, 130f, ControlShape.RECT,
-            R.drawable.btn_dpad_right, NativeLib.BTN_RIGHT),
-        ControlSpec("down", "▼", 240f, 595f, 115f, 145f, ControlShape.RECT,
-            R.drawable.btn_dpad_down, NativeLib.BTN_DOWN),
+        ControlSpec("dpad", "D-PAD", 240f, 480f, 375f, 375f, ControlShape.DPAD,
+            R.drawable.btn_dpad_up),
         ControlSpec("triangle", "△", 1605f, 280f, 140f, 150f, ControlShape.OVAL,
             R.drawable.btn_triangle, NativeLib.BTN_TRIANGLE),
         ControlSpec("square", "□", 1440f, 445f, 140f, 150f, ControlShape.OVAL,

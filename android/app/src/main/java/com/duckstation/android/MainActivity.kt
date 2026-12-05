@@ -73,6 +73,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        PrefsHelper.ensureResourcesExtracted(this)
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
 
@@ -128,6 +129,7 @@ class MainActivity : Activity() {
         // The window is ready here, so the system bars can be hidden safely.
         hideXmbSystemUi()
         // The native host is shut down when a game is closed, and the game list scan needs it.
+        PrefsHelper.ensureResourcesExtracted(this)
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
         refreshStatusLine()

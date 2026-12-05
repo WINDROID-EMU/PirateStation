@@ -645,6 +645,7 @@ class SettingsActivity : Activity() {
     // ---------------------------------------------------------------------------------------------
 
     private fun ensureNativeInitialized() {
+        PrefsHelper.ensureResourcesExtracted(this)
         NativeLib.nativeInitialize(filesDir.absolutePath)
     }
 

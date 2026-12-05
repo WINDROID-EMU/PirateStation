@@ -326,24 +326,47 @@ class ControllerEditorActivity : Activity() {
             val bottom = top + control.scaledHeight * scale
             val alpha = (opacity() * 255f).toInt().coerceIn(0, 255)
 
-            val drawable = resources.getDrawable(control.drawableRes, context.theme)
-            drawable.alpha = alpha
-            drawable.setBounds(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
-            drawable.draw(canvas)
-
-            if (control.shape == ControlShape.STICK && control.knobDrawableRes != 0) {
+            if (control.shape == ControlShape.DPAD) {
+                val w = right - left
+                val h = bottom - top
                 val cx = (left + right) / 2f
                 val cy = (top + bottom) / 2f
-                val knobHalf = min(right - left, bottom - top) * 0.67f / 2f
-                val knobDrawable = resources.getDrawable(control.knobDrawableRes, context.theme)
-                knobDrawable.alpha = alpha
-                knobDrawable.setBounds(
-                    (cx - knobHalf).toInt(),
-                    (cy - knobHalf).toInt(),
-                    (cx + knobHalf).toInt(),
-                    (cy + knobHalf).toInt()
-                )
-                knobDrawable.draw(canvas)
+                val vw = w * 0.307f
+                val vh = h * 0.387f
+                val hw = w * 0.387f
+                val hh = h * 0.347f
+
+                fun drawPart(resId: Int, l: Float, t: Float, r: Float, b: Float) {
+                    val d = resources.getDrawable(resId, context.theme)
+                    d.alpha = alpha
+                    d.setBounds(l.toInt(), t.toInt(), r.toInt(), b.toInt())
+                    d.draw(canvas)
+                }
+
+                drawPart(R.drawable.btn_dpad_up, cx - vw / 2f, top, cx + vw / 2f, top + vh)
+                drawPart(R.drawable.btn_dpad_down, cx - vw / 2f, bottom - vh, cx + vw / 2f, bottom)
+                drawPart(R.drawable.btn_dpad_left, left, cy - hh / 2f, left + hw, cy + hh / 2f)
+                drawPart(R.drawable.btn_dpad_right, right - hw, cy - hh / 2f, right, cy + hh / 2f)
+            } else {
+                val drawable = resources.getDrawable(control.drawableRes, context.theme)
+                drawable.alpha = alpha
+                drawable.setBounds(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
+                drawable.draw(canvas)
+
+                if (control.shape == ControlShape.STICK && control.knobDrawableRes != 0) {
+                    val cx = (left + right) / 2f
+                    val cy = (top + bottom) / 2f
+                    val knobHalf = min(right - left, bottom - top) * 0.67f / 2f
+                    val knobDrawable = resources.getDrawable(control.knobDrawableRes, context.theme)
+                    knobDrawable.alpha = alpha
+                    knobDrawable.setBounds(
+                        (cx - knobHalf).toInt(),
+                        (cy - knobHalf).toInt(),
+                        (cx + knobHalf).toInt(),
+                        (cy + knobHalf).toInt()
+                    )
+                    knobDrawable.draw(canvas)
+                }
             }
 
             if (isSelected) {
@@ -352,7 +375,7 @@ class ControllerEditorActivity : Activity() {
                 paint.alpha = 255
                 paint.color = 0xFF58A6FF.toInt()
                 tempRect.set(left - 3f, top - 3f, right + 3f, bottom + 3f)
-                if (control.shape == ControlShape.RECT)
+                if (control.shape == ControlShape.RECT || control.shape == ControlShape.DPAD)
                     canvas.drawRoundRect(tempRect, 10f, 10f, paint)
                 else
                     canvas.drawOval(tempRect, paint)

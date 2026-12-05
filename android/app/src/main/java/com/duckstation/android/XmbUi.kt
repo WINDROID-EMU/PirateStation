@@ -829,21 +829,21 @@ class XmbItemList(context: Context) : ScrollView(context) {
             val distance = abs(index - selectedIndex)
             row.alpha = when (distance) {
                 0 -> 1f
-                1 -> 0.55f
-                2 -> 0.36f
-                else -> 0.24f
+                1 -> 0.90f
+                2 -> 0.84f
+                else -> 0.78f
             }
             row.translationX = if (distance == 0) Xmb.dp(context, 6f).toFloat() else 0f
 
             when (val icon = rowIcons.getOrNull(index)) {
                 is XmbIconView -> icon.glow = if (distance == 0) 0.8f else 0f
-                is Ps1CoverView -> icon.alpha = if (distance == 0) 1f else 0.9f
+                is Ps1CoverView -> icon.alpha = if (distance == 0) 1f else 0.95f
                 else -> {}
             }
 
             rowTitles.getOrNull(index)?.apply {
                 typeface = if (distance == 0) Xmb.bold(context) else Xmb.regular(context)
-                setTextColor(if (distance == 0) Color.WHITE else Xmb.TEXT_88)
+                setTextColor(if (distance == 0) Color.WHITE else 0xE6FFFFFF.toInt())
             }
             rowLines.getOrNull(index)?.visibility = if (distance == 0) View.VISIBLE else View.INVISIBLE
         }

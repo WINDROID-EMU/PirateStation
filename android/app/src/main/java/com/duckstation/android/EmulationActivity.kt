@@ -27,6 +27,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.min
@@ -85,6 +86,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     // In-game XMB quick menu (PS button / back key).
     private lateinit var xmbMenuOverlay: FrameLayout
     private lateinit var xmbMenuList: XmbItemList
+    private var pauseMenuItems: List<XmbItem> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,6 +113,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         texCache = prefs.getBoolean(PrefsHelper.KEY_TEX_CACHE, true)
         achievementsEnabled = prefs.getBoolean(PrefsHelper.KEY_ACHIEVEMENTS_ENABLED, false)
 
+        PrefsHelper.ensureResourcesExtracted(this)
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
 
@@ -345,17 +348,20 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         // (positions on the 1920x1080 reference grid, per-button size and pad opacity).
         controls = ControllerLayout.load(this)
         controllerOverlay = Ps1OverlayLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
             for (control in controls) {
-                val view = if (control.shape == ControlShape.STICK)
-                    VirtualAnalogStickView(
+                val view = when (control.shape) {
+                    ControlShape.STICK -> VirtualAnalogStickView(
                         this@EmulationActivity,
                         control.axisX,
                         control.axisY,
                         control.drawableRes,
                         control.knobDrawableRes
                     )
-                else
-                    ps1Button(control.label, control.nativeButton, control.drawableRes)
+                    ControlShape.DPAD -> VirtualDpadView(this@EmulationActivity)
+                    else -> ps1Button(control.label, control.nativeButton, control.drawableRes)
+                }
                 addAt(view, control.left.toInt(), control.top.toInt(),
                     control.scaledWidth.toInt(), control.scaledHeight.toInt())
             }
@@ -460,6 +466,125 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private inner class VirtualDpadView(context: Context) : FrameLayout(context) {
+
+        private val upView = dpadImage(R.drawable.btn_dpad_up)
+        private val downView = dpadImage(R.drawable.btn_dpad_down)
+        private val leftView = dpadImage(R.drawable.btn_dpad_left)
+        private val rightView = dpadImage(R.drawable.btn_dpad_right)
+
+        private var upPressed = false
+        private var downPressed = false
+        private var leftPressed = false
+        private var rightPressed = false
+
+        init {
+            addView(upView)
+            addView(downView)
+            addView(leftView)
+            addView(rightView)
+
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE -> {
+                        val halfW = (width / 2f).coerceAtLeast(1f)
+                        val halfH = (height / 2f).coerceAtLeast(1f)
+                        val nx = (event.x - halfW) / halfW
+                        val ny = (event.y - halfH) / halfH
+                        if (hypot(nx, ny) < 0.16f) {
+                            updateDirections(false, false, false, false)
+                        } else {
+                            updateDirections(
+                                up = ny < -0.35f,
+                                down = ny > 0.35f,
+                                left = nx < -0.35f,
+                                right = nx > 0.35f
+                            )
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                        updateDirections(false, false, false, false)
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        private fun dpadImage(resId: Int): ImageView = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageResource(resId)
+        }
+
+        private fun updateDirections(up: Boolean, down: Boolean, left: Boolean, right: Boolean) {
+            if (up != upPressed) {
+                upPressed = up
+                setButtonVisual(upView, up)
+                NativeLib.nativeSetControllerButton(0, NativeLib.BTN_UP, up)
+            }
+            if (down != downPressed) {
+                downPressed = down
+                setButtonVisual(downView, down)
+                NativeLib.nativeSetControllerButton(0, NativeLib.BTN_DOWN, down)
+            }
+            if (left != leftPressed) {
+                leftPressed = left
+                setButtonVisual(leftView, left)
+                NativeLib.nativeSetControllerButton(0, NativeLib.BTN_LEFT, left)
+            }
+            if (right != rightPressed) {
+                rightPressed = right
+                setButtonVisual(rightView, right)
+                NativeLib.nativeSetControllerButton(0, NativeLib.BTN_RIGHT, right)
+            }
+        }
+
+        private fun setButtonVisual(view: ImageView, pressed: Boolean) {
+            view.alpha = if (pressed) 0.6f else 1f
+            val s = if (pressed) 0.94f else 1f
+            view.scaleX = s
+            view.scaleY = s
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val h = MeasureSpec.getSize(heightMeasureSpec)
+            val vw = (w * 0.307f).toInt().coerceAtLeast(1)
+            val vh = (h * 0.387f).toInt().coerceAtLeast(1)
+            val hw = (w * 0.387f).toInt().coerceAtLeast(1)
+            val hh = (h * 0.347f).toInt().coerceAtLeast(1)
+            upView.measure(MeasureSpec.makeMeasureSpec(vw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(vh, MeasureSpec.EXACTLY))
+            downView.measure(MeasureSpec.makeMeasureSpec(vw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(vh, MeasureSpec.EXACTLY))
+            leftView.measure(MeasureSpec.makeMeasureSpec(hw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(hh, MeasureSpec.EXACTLY))
+            rightView.measure(MeasureSpec.makeMeasureSpec(hw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(hh, MeasureSpec.EXACTLY))
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            val w = right - left
+            val h = bottom - top
+            val cx = w / 2
+            val cy = h / 2
+
+            val uw = upView.measuredWidth
+            val uh = upView.measuredHeight
+            upView.layout(cx - uw / 2, 0, cx - uw / 2 + uw, uh)
+
+            val dw = downView.measuredWidth
+            val dh = downView.measuredHeight
+            downView.layout(cx - dw / 2, h - dh, cx - dw / 2 + dw, h)
+
+            val lw = leftView.measuredWidth
+            val lh = leftView.measuredHeight
+            leftView.layout(0, cy - lh / 2, lw, cy - lh / 2 + lh)
+
+            val rw = rightView.measuredWidth
+            val rh = rightView.measuredHeight
+            rightView.layout(w - rw, cy - rh / 2, w, cy - rh / 2 + rh)
+        }
+    }
+
     private inner class VirtualAnalogStickView(
         context: Context,
         private val axisX: Int,
@@ -472,6 +597,9 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         private val knobView: ImageView
 
         init {
+            clipChildren = false
+            clipToPadding = false
+
             val baseView = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setImageResource(baseDrawableRes)
@@ -487,7 +615,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             setOnTouchListener { _, event ->
                 val cx = width / 2f
                 val cy = height / 2f
-                val maxRadius = ((width.coerceAtMost(height) - knobSizePx) / 2f).coerceAtLeast(1f)
+                val maxRadius = (min(width, height) * 0.25f).coerceAtLeast(1f)
 
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
@@ -517,8 +645,9 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             }
         }
 
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val h = MeasureSpec.getSize(heightMeasureSpec)
             val newKnobSize = (min(w, h) * 0.67f).toInt().coerceAtLeast(1)
             if (newKnobSize != knobSizePx) {
                 knobSizePx = newKnobSize
@@ -527,6 +656,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                 params.height = knobSizePx
                 knobView.layoutParams = params
             }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
     }
 
@@ -563,9 +693,12 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         resumeFromMenu()
     }
 
+    private fun darkDialogBuilder(): AlertDialog.Builder =
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+
     private fun buildXmbPauseMenu(): FrameLayout {
         xmbMenuOverlay = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#C7000000"))
+            setBackgroundColor(Color.parseColor("#EB0B0F17"))
             visibility = View.GONE
             isClickable = true
         }
@@ -602,8 +735,13 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         header.addView(close, LinearLayout.LayoutParams(dp(36), dp(36)))
         column.addView(header)
 
-        xmbMenuList = XmbItemList(this)
-        xmbMenuList.onItemActivated = { XmbSound.select(this) }
+        xmbMenuList = XmbItemList(this).apply {
+            onItemActivated = { index ->
+                XmbSound.select(this@EmulationActivity)
+                pauseMenuItems.getOrNull(index)?.action?.invoke()
+            }
+            onSelectionChanged = { XmbSound.scroll(this@EmulationActivity) }
+        }
         column.addView(xmbMenuList, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
         xmbMenuOverlay.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -617,7 +755,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         paused = true
         NativeLib.nativePause(true)
         XmbSound.systemBrowse(this)
-        xmbMenuList.setItems(buildPauseMenuItems(), 0)
+        pauseMenuItems = buildPauseMenuItems()
+        xmbMenuList.setItems(pauseMenuItems, 0)
         xmbMenuOverlay.visibility = View.VISIBLE
     }
 
@@ -659,8 +798,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             showAchievementsDialog()
         })
         items.add(XmbItem("Cheats", "Abrir o menu de cheats do DuckStation", "CHT", Color.WHITE) {
-            NativeLib.nativeToggleCheatsMenu()
-            hidePauseMenu()
+            showCheatsDialog()
         })
         items.add(XmbItem("Próximo Disco", "Trocar para o próximo disco do jogo", "DISC+", Color.WHITE) {
             NativeLib.nativeSwitchDisc(true)
@@ -704,7 +842,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     private fun showSaveLoadSlotDialog(isSave: Boolean) {
         val slots = arrayOf("Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5")
-        AlertDialog.Builder(this)
+        darkDialogBuilder()
             .setTitle(if (isSave) "Save State" else "Load State")
             .setItems(slots) { _, which ->
                 val slot = which + 1
@@ -729,12 +867,12 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             "Aspect Ratio (${PrefsHelper.ASPECT_RATIO_LABELS[aspectRatioIndex.coerceIn(0, 3)]})",
             "Show FPS & Speed (${if (showFpsSpeed) "On" else "Off"})"
         )
-        AlertDialog.Builder(this)
+        darkDialogBuilder()
             .setTitle("Graphics Settings (Live)")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
-                        AlertDialog.Builder(this)
+                        darkDialogBuilder()
                             .setTitle("Resolution Scale")
                             .setItems(PrefsHelper.RESOLUTION_LABELS) { _, idx ->
                                 resolutionScale = PrefsHelper.RESOLUTION_SCALES[idx]
@@ -755,7 +893,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         resumeFromMenu()
                     }
                     3 -> {
-                        AlertDialog.Builder(this)
+                        darkDialogBuilder()
                             .setTitle("Aspect Ratio")
                             .setItems(PrefsHelper.ASPECT_RATIO_LABELS) { _, idx ->
                                 aspectRatioIndex = idx
@@ -802,7 +940,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             "Enable Texture Replacements (${if (texReplaceEnable) "On" else "Off"})",
             "Preload Textures (${if (texPreload) "On" else "Off"})"
         )
-        AlertDialog.Builder(this)
+        darkDialogBuilder()
             .setTitle("Texture Dump / Load (Live)")
             .setItems(options) { _, which ->
                 when (which) {
@@ -830,6 +968,146 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                 applyCurrentTextureSettings()
                 resumeFromMenu()
             }
+            .setOnCancelListener { resumeFromMenu() }
+            .show()
+    }
+
+    private fun showCheatsDialog() {
+        val cheatsEnabled = NativeLib.nativeIsCheatsEnabled()
+        val entries = NativeLib.nativeGetCheatList()
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+
+        val warningText = TextView(this).apply {
+            setTextColor(Color.parseColor("#FFB86C"))
+            textSize = 12f
+            text = "Aviso: ativar cheats pode causar travamentos ou corromper saves. Desativado no modo Hardcore."
+            setPadding(0, 0, 0, dp(10))
+        }
+        layout.addView(warningText)
+
+        val masterSwitch = Switch(this).apply {
+            text = "Ativar Cheats"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            isChecked = cheatsEnabled
+            setPadding(0, dp(4), 0, dp(12))
+            setOnCheckedChangeListener { _, isChecked ->
+                NativeLib.nativeSetCheatsEnabled(isChecked)
+            }
+        }
+        layout.addView(masterSwitch)
+
+        if (entries.isEmpty()) {
+            layout.addView(TextView(this).apply {
+                setTextColor(Color.parseColor("#AAAAB4"))
+                textSize = 14f
+                text = "Nenhum cheat encontrado na base (chtdb) para este jogo."
+                setPadding(0, dp(8), 0, dp(8))
+            })
+        } else {
+            var lastGroup: String? = null
+            for (raw in entries) {
+                val parts = raw.split('\t')
+                if (parts.size < 7)
+                    continue
+                val fullName = parts[0]
+                val displayName = parts[1]
+                val group = parts[2]
+                val description = parts[3]
+                var enabled = parts[4] == "1"
+                var selectedOption = parts[5].toIntOrNull() ?: 0
+                val optionsRaw = parts[6]
+
+                if (group != lastGroup) {
+                    lastGroup = group
+                    layout.addView(TextView(this).apply {
+                        text = group.ifEmpty { "Geral" }
+                        textSize = 13f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.parseColor("#58A6FF"))
+                        setPadding(0, dp(10), 0, dp(4))
+                    })
+                }
+
+                if (optionsRaw.isNotEmpty()) {
+                    val options = optionsRaw.split('\u001f').mapNotNull { item ->
+                        val eq = item.lastIndexOf('=')
+                        if (eq <= 0) null
+                        else item.substring(0, eq) to (item.substring(eq + 1).toIntOrNull() ?: 0)
+                    }
+                    val statusView = TextView(this).apply {
+                        textSize = 14f
+                        setTextColor(Color.WHITE)
+                        setPadding(0, dp(8), 0, dp(8))
+                        fun refreshText() {
+                            val optLabel = if (!enabled) "Desativado"
+                            else options.firstOrNull { it.second == selectedOption }?.first ?: "Ativado"
+                            text = if (description.isNotEmpty()) "$displayName: $optLabel\n$description"
+                            else "$displayName: $optLabel"
+                        }
+                        refreshText()
+                        setOnClickListener {
+                            val labels = arrayOf("Desativado") + options.map { it.first }.toTypedArray()
+                            val checkedIndex = if (!enabled) 0
+                            else (options.indexOfFirst { it.second == selectedOption } + 1).coerceAtLeast(0)
+                            darkDialogBuilder()
+                                .setTitle(displayName)
+                                .setSingleChoiceItems(labels, checkedIndex) { dlg, which ->
+                                    if (which == 0) {
+                                        enabled = false
+                                        NativeLib.nativeSetCheatEnabled(fullName, false, -1)
+                                    } else {
+                                        enabled = true
+                                        selectedOption = options[which - 1].second
+                                        NativeLib.nativeSetCheatEnabled(fullName, true, selectedOption)
+                                    }
+                                    refreshText()
+                                    dlg.dismiss()
+                                }
+                                .setNegativeButton("Cancelar", null)
+                                .show()
+                        }
+                    }
+                    layout.addView(statusView)
+                } else {
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(0, dp(4), 0, dp(4))
+                    }
+                    val sw = Switch(this).apply {
+                        text = displayName
+                        textSize = 14f
+                        setTextColor(Color.WHITE)
+                        isChecked = enabled
+                        setOnCheckedChangeListener { _, isChecked ->
+                            NativeLib.nativeSetCheatEnabled(fullName, isChecked, -1)
+                        }
+                    }
+                    row.addView(sw)
+                    if (description.isNotEmpty()) {
+                        row.addView(TextView(this).apply {
+                            text = description
+                            textSize = 12f
+                            setTextColor(Color.parseColor("#AAAAB4"))
+                            setPadding(dp(4), 0, dp(4), dp(2))
+                        })
+                    }
+                    layout.addView(row)
+                }
+            }
+        }
+
+        val scroll = ScrollView(this).apply { addView(layout) }
+
+        darkDialogBuilder()
+            .setTitle("Cheats (${entries.size})")
+            .setView(scroll)
+            .setPositiveButton("Fechar") { _, _ -> resumeFromMenu() }
             .setOnCancelListener { resumeFromMenu() }
             .show()
     }
@@ -927,7 +1205,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
         val scroll = ScrollView(this).apply { addView(layout) }
 
-        AlertDialog.Builder(this)
+        darkDialogBuilder()
             .setTitle("Achievements")
             .setView(scroll)
             .setPositiveButton("Close") { _, _ -> resumeFromMenu() }

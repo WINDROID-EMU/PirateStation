@@ -7,6 +7,7 @@
 #include "core/achievements_private.h"
 #include "core/analog_controller.h"
 #include "core/bus.h"
+#include "core/cheats.h"
 #include "core/controller.h"
 #include "core/core.h"
 #include "core/core_private.h"
@@ -28,6 +29,7 @@
 #include "util/audio_stream.h"
 #include "util/http_downloader.h"
 #include "util/imgui_manager.h"
+#include "util/ini_settings_interface.h"
 #include "util/input_manager.h"
 #include "util/input_manager_private.h"
 #include "util/translation.h"
@@ -37,6 +39,7 @@
 #include "common/crash_handler.h"
 #include "common/error.h"
 #include "common/file_system.h"
+#include "common/layered_settings_interface.h"
 #include "common/log.h"
 #include "common/path.h"
 #include "common/settings_interface.h"
@@ -266,7 +269,7 @@ void ApplyDefaultSettings()
   si->SetBoolValue(Settings::GPU_SECTION_NAME, "WidescreenHack", s_state.widescreen_hack);
   si->SetBoolValue(Settings::GPU_SECTION_NAME, "TrueColor", s_state.true_color);
 
-  static constexpr const char* ASPECT_RATIOS[] = {"Auto (Game Native)", "4:3", "16:9", "Match Window"};
+  static constexpr const char* ASPECT_RATIOS[] = {"Auto (Game Native)", "4:3", "16:9", "Stretch To Fill"};
   const int ar_idx = std::clamp(s_state.aspect_ratio_index, 0, 3);
   si->SetStringValue(Settings::DISPLAY_SECTION_NAME, "AspectRatio", ASPECT_RATIOS[ar_idx]);
   si->SetBoolValue(Settings::DISPLAY_SECTION_NAME, "ShowFPS", s_state.show_fps);
@@ -330,6 +333,7 @@ bool Initialize(const std::string& data_dir)
 
   EmuFolders::AppRoot = data_dir;
   EmuFolders::DataRoot = data_dir;
+  EmuFolders::Resources = Path::Combine(data_dir, "resources");
   EmuFolders::SetDefaults();
   EmuFolders::EnsureFoldersExist();
 
@@ -464,11 +468,20 @@ void SetControllerAxis(int index, int axis, float value)
       return;
 
     // Map axis 0..3 (LeftX, LeftY, RightX, RightY) to AnalogController half-axis bind indices.
+    // Note: HalfAxis order is Left, Right, Down, Up (so Y axes map +value to Down and -value to Up).
     const u32 base = static_cast<u32>(AnalogController::Button::Count) + static_cast<u32>(axis) * 2;
     const float neg = (value < 0.0f) ? std::min(1.0f, -value) : 0.0f;
     const float pos = (value > 0.0f) ? std::min(1.0f, value) : 0.0f;
-    controller->SetBindState(base, neg);
-    controller->SetBindState(base + 1, pos);
+    if (axis == 1 || axis == 3)
+    {
+      controller->SetBindState(base, pos);
+      controller->SetBindState(base + 1, neg);
+    }
+    else
+    {
+      controller->SetBindState(base, neg);
+      controller->SetBindState(base + 1, pos);
+    }
   });
 }
 
@@ -636,7 +649,7 @@ void ApplyGraphicsSettings(int resolution_scale, int texture_filter_index, bool 
     return;
 
   static constexpr const char* TEXTURE_FILTERS[] = {"Nearest", "Bilinear", "SharpBilinear", "xBR"};
-  static constexpr const char* ASPECT_RATIOS[] = {"Auto (Game Native)", "4:3", "16:9", "Match Window"};
+  static constexpr const char* ASPECT_RATIOS[] = {"Auto (Game Native)", "4:3", "16:9", "Stretch To Fill"};
   const int tf_idx = std::clamp(texture_filter_index, 0, 3);
   const int ar_idx = std::clamp(aspect_ratio_index, 0, 3);
 
@@ -732,6 +745,157 @@ void ToggleCheatsMenu()
     return;
 
   Host::RunOnCoreThread([]() { FullscreenUI::ToggleCheatsMenu(); });
+}
+
+namespace {
+template<typename F>
+void ModifyGameCheatSettings(F&& fn)
+{
+  std::string path_to_reload;
+  {
+    auto lock = Core::GetSettingsLock();
+    if (SettingsInterface* game_si = Core::GetGameSettingsLayer())
+    {
+      fn(game_si);
+      Error error;
+      static_cast<INISettingsInterface*>(game_si)->Save(&error, Settings::GetSectionSaveOrder());
+    }
+    else if (System::IsValid() && !System::GetGameSerial().empty())
+    {
+      const std::string path = System::GetGameSettingsPath(System::GetGameSerial(), false);
+      INISettingsInterface ini(path);
+      ini.Load();
+      fn(&ini);
+      Error error;
+      if (ini.Save(&error, Settings::GetSectionSaveOrder()))
+        path_to_reload = path;
+    }
+  }
+
+  Host::RunOnCoreThread([path_to_reload = std::move(path_to_reload)]() {
+    if (!System::IsValid())
+      return;
+    if (!path_to_reload.empty())
+      System::ReloadSettingsForPath(path_to_reload);
+    else
+      Cheats::ReloadCheats(false, true, false, true, true);
+  });
+}
+
+std::string SanitizeCheatField(std::string_view sv)
+{
+  std::string out(sv);
+  for (char& c : out)
+  {
+    if (c == '\t' || c == '\n' || c == '\r' || c == '\x1f')
+      c = ' ';
+  }
+  return out;
+}
+} // namespace
+
+bool IsCheatsEnabled()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return false;
+
+  auto lock = Core::GetSettingsLock();
+  const SettingsInterface* sif = Core::GetGameSettingsLayer();
+  return sif && sif->GetBoolValue(Cheats::CHEATS_CONFIG_SECTION, "EnableCheats", false);
+}
+
+void SetCheatsEnabled(bool enabled)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  ModifyGameCheatSettings([enabled](SettingsInterface* target) {
+    if (enabled)
+      target->SetBoolValue(Cheats::CHEATS_CONFIG_SECTION, "EnableCheats", true);
+    else
+      target->DeleteValue(Cheats::CHEATS_CONFIG_SECTION, "EnableCheats");
+  });
+}
+
+std::vector<std::string> GetCheatList()
+{
+  std::vector<std::string> result;
+  if (!s_state.initialized.load(std::memory_order_acquire) || !System::IsValid())
+    return result;
+
+  const std::string& serial = System::GetGameSerial();
+  const GameHash raw_hash = System::GetGameHash();
+  const std::optional<GameHash> hash = (raw_hash != 0) ? std::optional<GameHash>(raw_hash) : std::nullopt;
+  const Cheats::CodeInfoList codes = Cheats::GetCodeInfoList(serial, hash, true, true, false);
+
+  std::vector<std::string> enabled_list;
+  {
+    auto lock = Core::GetSettingsLock();
+    if (const SettingsInterface* sif = Core::GetGameSettingsLayer())
+      enabled_list = sif->GetStringList(Cheats::CHEATS_CONFIG_SECTION, Cheats::PATCH_ENABLE_CONFIG_KEY);
+  }
+
+  result.reserve(codes.size());
+  for (const Cheats::CodeInfo& ci : codes)
+  {
+    const bool enabled = std::find(enabled_list.begin(), enabled_list.end(), ci.name) != enabled_list.end();
+    u32 selected_option = 0;
+    if (enabled && ci.HasOptionChoices())
+    {
+      auto lock = Core::GetSettingsLock();
+      if (const SettingsInterface* sif = Core::GetGameSettingsLayer())
+        selected_option = sif->GetUIntValue(Cheats::CHEATS_CONFIG_SECTION, ci.name.c_str(), ci.options.front().second);
+    }
+
+    std::string options_str;
+    if (ci.HasOptionChoices())
+    {
+      for (size_t i = 0; i < ci.options.size(); i++)
+      {
+        if (i > 0)
+          options_str.push_back('\x1f');
+        options_str += SanitizeCheatField(ci.options[i].first);
+        options_str.push_back('=');
+        options_str += std::to_string(ci.options[i].second);
+      }
+    }
+
+    std::string line = SanitizeCheatField(ci.name);
+    line.push_back('\t');
+    line += SanitizeCheatField(ci.GetNamePart());
+    line.push_back('\t');
+    line += SanitizeCheatField(ci.GetNameParentPart());
+    line.push_back('\t');
+    line += SanitizeCheatField(ci.description);
+    line.push_back('\t');
+    line += (enabled ? "1" : "0");
+    line.push_back('\t');
+    line += std::to_string(selected_option);
+    line.push_back('\t');
+    line += options_str;
+    result.push_back(std::move(line));
+  }
+
+  return result;
+}
+
+void SetCheatEnabled(const std::string& name, bool enabled, int option_value)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  ModifyGameCheatSettings([&name, enabled, option_value](SettingsInterface* target) {
+    if (enabled)
+    {
+      target->AddToStringList(Cheats::CHEATS_CONFIG_SECTION, Cheats::PATCH_ENABLE_CONFIG_KEY, name.c_str());
+      if (option_value >= 0)
+        target->SetUIntValue(Cheats::CHEATS_CONFIG_SECTION, name.c_str(), static_cast<u32>(option_value));
+    }
+    else
+    {
+      target->RemoveFromStringList(Cheats::CHEATS_CONFIG_SECTION, Cheats::PATCH_ENABLE_CONFIG_KEY, name.c_str());
+    }
+  });
 }
 
 void ApplyConsoleSettings(int region_index, int cpu_mode_index, int memcard1_type, int memcard2_type)

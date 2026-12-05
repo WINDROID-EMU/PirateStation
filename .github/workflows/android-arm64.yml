@@ -16,6 +16,8 @@ env:
 jobs:
   build-android-arm64:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -82,3 +84,15 @@ jobs:
           name: duckstation-android-arm64-release
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: PirateStation Android ARM64-v8a (Build #${{ github.run_number }})
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/release/*.apk

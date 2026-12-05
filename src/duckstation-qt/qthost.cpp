@@ -1981,6 +1981,10 @@ void Host::OnAchievementsHardcoreModeChanged(bool enabled)
   emit g_core_thread->achievementsHardcoreModeChanged(enabled);
 }
 
+void Host::OnAchievementsNotification(std::string_view title, std::string_view message, std::string_view badge_url)
+{
+}
+
 bool Host::CreateAuxiliaryRenderWindow(s32 x, s32 y, u32 width, u32 height, std::string_view title,
                                        std::string_view icon_name, AuxiliaryRenderWindowUserData userdata,
                                        AuxiliaryRenderWindowHandle* handle, WindowInfo* wi, Error* error)

@@ -58,6 +58,7 @@ target_link_libraries(duckstation-android PRIVATE
   core
   common
   util
+  rcheevos
   scmversion
   android
   aaudio

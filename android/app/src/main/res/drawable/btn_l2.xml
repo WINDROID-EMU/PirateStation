@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="87dp"
+    android:height="81dp"
+    android:viewportWidth="260"
+    android:viewportHeight="242">
+  <group android:translateX="16" android:translateY="16">
+    <path
+        android:pathData="M28,0H200A28,28 0 0 1 228,28V168A28,28 0 0 1 200,196H28A28,28 0 0 1 0,168V28A28,28 0 0 1 28,0ZM30,9H198A21,21 0 0 1 219,30V166A21,21 0 0 1 198,187H30A21,21 0 0 1 9,166V30A21,21 0 0 1 30,9Z"
+        android:fillColor="#ED22242B"
+        android:fillType="evenOdd"/>
+    <path
+        android:pathData="M30,9H198A21,21 0 0 1 219,30V166A21,21 0 0 1 198,187H30A21,21 0 0 1 9,166V30A21,21 0 0 1 30,9Z">
+      <aapt:attr name="android:fillColor">
+        <gradient
+            android:type="linear"
+            android:startX="0" android:startY="9"
+            android:endX="0" android:endY="187">
+          <item android:offset="0.011" android:color="#DE919496"/>
+          <item android:offset="0.09" android:color="#DE8A8B8D"/>
+          <item android:offset="0.23" android:color="#DE838588"/>
+          <item android:offset="0.5" android:color="#E0808081"/>
+          <item android:offset="0.77" android:color="#DE797A7D"/>
+          <item android:offset="0.91" android:color="#DE797B7D"/>
+          <item android:offset="0.989" android:color="#E85D5E62"/>
+        </gradient>
+      </aapt:attr>
+    </path>
+    <path
+        android:pathData="M82.1 66.5V120.4H113.2V131.5H68.7V66.5ZM162.7 87Q162.7 92.3 160.5 96.5Q158.2 100.8 154.7 103.7Q151.2 106.6 147.6 109.1Q143.9 111.5 140.5 114.4Q137.1 117.3 135.7 120.4H162.5V131.5H119.5Q119.9 122.8 123 117.6Q126.1 112.5 134.1 106.9Q144.5 99.6 147.4 96.1Q150.2 92.5 150.2 87.3Q150.2 82.5 147.9 79.8Q145.5 77.1 141.3 77.1Q137 77.1 134.7 80.1Q132.3 83 132.3 88.3V90.3H120.4Q120.3 89.3 120.3 88.1Q120.3 78.1 125.8 72.5Q131.3 66.9 141.1 66.9Q151 66.9 156.9 72.4Q162.7 77.8 162.7 87Z"
+        android:fillColor="#FF34393F"/>
+  </group>
+</vector>

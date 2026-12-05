@@ -1492,14 +1492,16 @@ void Achievements::HandleUnlockEvent(const rc_client_event_t* event)
     if (cheevo->points > 0)
       note = fmt::format(ICON_EMOJI_TROPHY " {}", cheevo->points);
 
-    FullscreenUI::AddAchievementNotification(fmt::format("achievement_unlock_{}", cheevo->id),
-                                             static_cast<float>(g_settings.achievements_notification_duration),
-                                             std::string(GetAchievementBadgeURL(cheevo, false)),
-                                             std::string(cheevo->title), std::string(cheevo->description),
-                                             std::move(note),
-                                             !note.empty() ? FullscreenUI::AchievementNotificationNoteType::Text :
-                                                             FullscreenUI::AchievementNotificationNoteType::None,
-                                             FullscreenUI::GetAchievementNotificationCategory(cheevo));
+    const std::string_view badge_url = GetAchievementBadgeURL(cheevo, false);
+    FullscreenUI::AddAchievementNotification(
+      fmt::format("achievement_unlock_{}", cheevo->id),
+      static_cast<float>(g_settings.achievements_notification_duration), std::string(badge_url),
+      std::string(cheevo->title), std::string(cheevo->description), std::move(note),
+      !note.empty() ? FullscreenUI::AchievementNotificationNoteType::Text :
+                      FullscreenUI::AchievementNotificationNoteType::None,
+      FullscreenUI::GetAchievementNotificationCategory(cheevo));
+
+    Host::OnAchievementsNotification(cheevo->title, cheevo->description, badge_url);
 
     PrefetchNextAchievementBadge(cheevo);
   }
@@ -1525,6 +1527,9 @@ void Achievements::HandleGameCompleteEvent(const rc_client_event_t* event)
     FullscreenUI::AddAchievementNotification(
       "achievement_mastery", GAME_COMPLETE_NOTIFICATION_TIME, s_state.game_badge_url, s_state.game_title,
       std::move(message), ICON_EMOJI_TROPHY, FullscreenUI::AchievementNotificationNoteType::IconText);
+
+    Host::OnAchievementsNotification(s_state.game_title, TRANSLATE_STR("Achievements", "Game complete."),
+                                     s_state.game_badge_url);
   }
 }
 

@@ -107,6 +107,11 @@ struct Request
   CURL* handle = nullptr;
   curl_slist* header_list = nullptr;
 
+#elif defined(__ANDROID__)
+
+  /// Owns the additional header strings, since HeaderList is only a view.
+  std::vector<std::string> headers;
+
 #endif
 };
 } // namespace
@@ -185,11 +190,31 @@ struct ALIGN_TO_CACHE_LINE Locals
   std::atomic_bool worker_thread_shutdown{false}; ///< Set to true to signal the worker to exit.
   Threading::Mutex worker_queue_mutex;
 
+#elif defined(__ANDROID__)
+
+  std::once_flag init_flag; ///< Ensures the worker thread is started exactly once.
+  Threading::Thread worker_thread;
+
+  /// Requests waiting to be processed by the Android HTTP worker thread.
+  std::deque<Request*> worker_queue;
+  std::mutex worker_queue_mutex;
+  std::condition_variable worker_queue_cv;
+  std::atomic_bool worker_thread_shutdown{false};
+
 #endif
 };
 } // namespace
 
 static Locals s_locals;
+
+#if defined(__ANDROID__)
+static AndroidHTTPRequestFunction s_android_http_request_function = nullptr;
+
+void SetAndroidHTTPRequestFunction(AndroidHTTPRequestFunction func)
+{
+  s_android_http_request_function = func;
+}
+#endif
 
 } // namespace HTTPDownloader
 
@@ -1418,6 +1443,158 @@ void HTTPDownloader::CloseRequest(Request* req)
 
   // Wake up worker thread
   curl_multi_wakeup(s_locals.multi_handle);
+}
+
+#elif defined(__ANDROID__)
+
+// Kept inside the namespace (like the other backends below) so the worker can access s_locals.
+namespace HTTPDownloader {
+
+static void AndroidWorkerThreadEntryPoint()
+{
+  for (;;)
+  {
+    Request* req;
+    {
+      std::unique_lock lock(s_locals.worker_queue_mutex);
+      s_locals.worker_queue_cv.wait(lock, []() {
+        return s_locals.worker_thread_shutdown.load(std::memory_order_acquire) || !s_locals.worker_queue.empty();
+      });
+
+      if (s_locals.worker_thread_shutdown.load(std::memory_order_acquire))
+        break;
+
+      req = s_locals.worker_queue.front();
+      s_locals.worker_queue.pop_front();
+    }
+
+    if (req->state.load(std::memory_order_acquire) != Request::State::Cancelled)
+    {
+      std::vector<const char*> header_ptrs;
+      header_ptrs.reserve(req->headers.size());
+      for (const std::string& header : req->headers)
+        header_ptrs.push_back(header.c_str());
+
+      s32 status_code = HTTP_STATUS_ERROR;
+      std::string content_type;
+      std::string error_message;
+      RequestData data;
+      if (s_android_http_request_function)
+      {
+        s_android_http_request_function(req->url, req->post_data, header_ptrs, req->timeout_seconds, &status_code,
+                                        &content_type, &error_message, &data);
+      }
+      else
+      {
+        error_message = "Android HTTP backend is not registered.";
+      }
+
+      req->status_code = status_code;
+      req->content_type = std::move(content_type);
+      req->data = std::move(data);
+      if (status_code < 0)
+        req->error.SetString(std::move(error_message));
+      else
+        req->error.Clear();
+
+      if (req->progress)
+      {
+        req->progress->SetProgressRange(static_cast<u32>(req->data.size()));
+        req->progress->SetProgressValue(static_cast<u32>(req->data.size()));
+      }
+    }
+
+    req->last_update_time.store(Timer::GetCurrentValue(), std::memory_order_release);
+    MarkRequestComplete(req);
+  }
+}
+
+} // namespace HTTPDownloader
+
+bool HTTPDownloader::EnsureInitialized(Error* error)
+{
+  if (s_locals.worker_thread.Joinable())
+    return true;
+
+  Error::Clear(error);
+
+  std::call_once(s_locals.init_flag, [&error]() {
+    if (!s_android_http_request_function)
+    {
+      Error::SetStringView(error, "Android HTTP backend is not registered.");
+      return;
+    }
+
+    s_locals.worker_thread_shutdown.store(false, std::memory_order_release);
+    s_locals.worker_thread.Start(&AndroidWorkerThreadEntryPoint);
+  });
+
+  if (!s_locals.worker_thread.Joinable())
+  {
+    if (error && !error->IsValid())
+      error->SetStringView("Android HTTP backend failed to initialize.");
+    return false;
+  }
+
+  return true;
+}
+
+void HTTPDownloader::Shutdown()
+{
+  {
+    const std::lock_guard lock(s_locals.worker_queue_mutex);
+    s_locals.worker_thread_shutdown.store(true, std::memory_order_release);
+    s_locals.worker_queue.clear();
+  }
+  s_locals.worker_queue_cv.notify_all();
+
+  if (s_locals.worker_thread.Joinable())
+    s_locals.worker_thread.Join();
+
+  std::unique_lock lock(s_locals.pending_http_request_lock);
+  MarkRequestsByOwnerCancelled(nullptr, lock);
+  LockedPollRequests(lock);
+}
+
+void HTTPDownloader::InternalCreateRequest(Request::Type type, std::string url, std::string post_data,
+                                           const void* owner, RequestCallback callback, ProgressCallback* progress,
+                                           u16 timeout_seconds, HeaderList additional_headers)
+{
+  Request* req = new Request(owner, type, std::move(url), std::move(post_data), std::move(callback), progress,
+                             timeout_seconds);
+  req->headers.assign(additional_headers.begin(), additional_headers.end());
+
+  if (!EnsureInitialized(&req->error))
+  {
+    req->status_code = HTTP_STATUS_ERROR;
+    MarkRequestComplete(req);
+  }
+
+  QueueRequest(req);
+}
+
+bool HTTPDownloader::StartRequest(Request* req)
+{
+  req->state.store(Request::State::Started, std::memory_order_release);
+  req->start_time = Timer::GetCurrentValue();
+  req->last_update_time.store(req->start_time, std::memory_order_release);
+
+  {
+    const std::lock_guard lock(s_locals.worker_queue_mutex);
+    s_locals.worker_queue.push_back(req);
+  }
+  s_locals.worker_queue_cv.notify_one();
+  return true;
+}
+
+void HTTPDownloader::CloseRequest(Request* req)
+{
+  DeleteRequest(req);
+}
+
+void HTTPDownloader::DeleteRequest(Request* req)
+{
+  delete req;
 }
 
 #else

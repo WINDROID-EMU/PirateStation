@@ -118,6 +118,20 @@ void CancelRequestsForOwnerAsync(const void* owner);
 /// Mall outstanding requests belonging to owner as cancelled, and invokes their callbacks.
 void CancelRequestsForOwner(const void* owner);
 
+#if defined(__ANDROID__)
+/// Host-provided HTTP implementation for Android. The Android build has no libcurl, so the frontend registers a
+/// function backed by java.net.HttpURLConnection here. It is invoked from a background worker thread, and must be
+/// thread-safe and blocking. Returns the HTTP status code (or a negative HTTP_STATUS_* value), optional content type,
+/// error message when the request failed, and the response body.
+using AndroidHTTPRequestFunction = void (*)(std::string_view url, std::string_view post_data,
+                                            std::span<const char* const> headers, u16 timeout_seconds,
+                                            s32* status_code, std::string* content_type, std::string* error_message,
+                                            std::vector<u8>* data);
+
+/// Registers (or clears, with nullptr) the Android HTTP implementation. Must be called before any requests are made.
+void SetAndroidHTTPRequestFunction(AndroidHTTPRequestFunction func);
+#endif
+
 } // namespace HTTPDownloader
 
 namespace Host {

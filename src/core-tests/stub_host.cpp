@@ -347,6 +347,10 @@ void Host::OnAchievementsHardcoreModeChanged(bool enabled)
 {
 }
 
+void Host::OnAchievementsNotification(std::string_view title, std::string_view message, std::string_view badge_url)
+{
+}
+
 #ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION
 
 void Host::OnRAIntegrationMenuChanged()

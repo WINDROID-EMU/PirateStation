@@ -6,7 +6,10 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -14,15 +17,20 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.View.MeasureSpec
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.min
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -36,7 +44,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var controllerOverlay: FrameLayout
-    private lateinit var ffButton: TextView
+    private var controls: List<ControlSpec> = emptyList()
     private var gamePath: String = ""
     private var bootBios: Boolean = false
     private var booted: Boolean = false
@@ -60,6 +68,23 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private var texPreload: Boolean = false
     private var texDump: Boolean = false
     private var texDumpVram: Boolean = false
+    private var texCache: Boolean = true
+    private var achievementsEnabled: Boolean = false
+    private var achievementPollHandler: Handler? = null
+    private var achievementPollRunnable: Runnable? = null
+
+    // Achievement unlock popup (badge + title/message) shown over the game.
+    private val notificationHandler = Handler(Looper.getMainLooper())
+    private val notificationQueue = ArrayDeque<Triple<String, String, String>>()
+    private var notificationShowing: Boolean = false
+    private lateinit var notificationBanner: LinearLayout
+    private lateinit var notificationBadge: ImageView
+    private lateinit var notificationTitle: TextView
+    private lateinit var notificationMessage: TextView
+
+    // In-game XMB quick menu (PS button / back key).
+    private lateinit var xmbMenuOverlay: FrameLayout
+    private lateinit var xmbMenuList: XmbItemList
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,6 +108,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         texPreload = prefs.getBoolean(PrefsHelper.KEY_TEX_PRELOAD, false)
         texDump = prefs.getBoolean(PrefsHelper.KEY_TEX_DUMP, false)
         texDumpVram = prefs.getBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, false)
+        texCache = prefs.getBoolean(PrefsHelper.KEY_TEX_CACHE, true)
+        achievementsEnabled = prefs.getBoolean(PrefsHelper.KEY_ACHIEVEMENTS_ENABLED, false)
 
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
@@ -97,6 +124,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         root.addView(surfaceView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         root.addView(buildTouchOverlay(), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        root.addView(buildXmbPauseMenu(), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         setContentView(root)
         hideSystemUI()
     }
@@ -107,6 +135,9 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         if (booted && !paused) {
             NativeLib.nativePause(false)
         }
+        // Pick up changes made in Settings while the game was paused.
+        achievementsEnabled = PrefsHelper.prefs(this).getBoolean(PrefsHelper.KEY_ACHIEVEMENTS_ENABLED, false)
+        startAchievementPolling()
     }
 
     override fun onPause() {
@@ -118,6 +149,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopAchievementPolling()
+        notificationHandler.removeCallbacksAndMessages(null)
         NativeLib.nativeSetSurface(null, 0, 0)
         NativeLib.nativeShutdown()
     }
@@ -146,7 +179,10 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            showPauseMenu()
+            if (::xmbMenuOverlay.isInitialized && xmbMenuOverlay.visibility == View.VISIBLE)
+                hidePauseMenu()
+            else
+                showPauseMenu()
             return true
         }
         val button = mapKeyCodeToPS1Button(keyCode)
@@ -261,20 +297,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             setPadding(dp(14), dp(7), dp(14), dp(7))
             setOnClickListener { showPauseMenu() }
         }
-        ffButton = TextView(this).apply {
-            text = "FF"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = pillDrawable(Color.argb(0x55, 0, 0, 0), Color.argb(0x88, 255, 255, 255))
-            setPadding(dp(14), dp(7), dp(14), dp(7))
-            setOnClickListener { toggleFastForward() }
-        }
-        topCenterRow.addView(menuBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            rightMargin = dp(8)
-        })
-        topCenterRow.addView(ffButton)
+        topCenterRow.addView(menuBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         rootOverlay.addView(
             topCenterRow,
             FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
@@ -282,159 +305,89 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             }
         )
 
-        // Toggleable virtual PlayStation controller overlay
-        controllerOverlay = FrameLayout(this)
-
-        // Top-left: L2 / L1 pill buttons
-        val topLeft = LinearLayout(this).apply {
+        // Top-center achievement unlock popup: badge icon, title and description.
+        notificationBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(pillButton("L2", NativeLib.BTN_L2, dp(64), dp(38)))
-            addView(pillButton("L1", NativeLib.BTN_L1, dp(64), dp(38)))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(14), dp(8))
+            background = pillDrawable(Color.argb(0xE6, 0x1E, 0x22, 0x2A), Color.argb(0xEE, 0x58, 0xA6, 0xFF))
+            visibility = View.GONE
         }
-        controllerOverlay.addView(
-            topLeft,
-            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-                setMargins(dp(16), dp(14), 0, 0)
-            }
-        )
-
-        // Top-right: R1 / R2 pill buttons
-        val topRight = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(pillButton("R1", NativeLib.BTN_R1, dp(64), dp(38)))
-            addView(pillButton("R2", NativeLib.BTN_R2, dp(64), dp(38)))
+        notificationBadge = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(0, 0, dp(10), 0)
         }
-        controllerOverlay.addView(
-            topRight,
-            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
-                setMargins(0, dp(14), dp(16), 0)
-            }
-        )
-
-        // Left side: D-Pad + Virtual Left Analog Stick
-        val leftControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-        }
-
-        val dpad = LinearLayout(this).apply {
+        notificationBanner.addView(notificationBadge, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val notificationTextColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-
-            val upRow = LinearLayout(this@EmulationActivity).apply {
-                gravity = Gravity.CENTER
-                addView(circleButton("▲", NativeLib.BTN_UP, dp(46), Color.WHITE))
-            }
-            val midRow = LinearLayout(this@EmulationActivity).apply {
-                gravity = Gravity.CENTER
-                addView(circleButton("◀", NativeLib.BTN_LEFT, dp(46), Color.WHITE))
-                addView(View(this@EmulationActivity), LinearLayout.LayoutParams(dp(34), dp(46)))
-                addView(circleButton("▶", NativeLib.BTN_RIGHT, dp(46), Color.WHITE))
-            }
-            val downRow = LinearLayout(this@EmulationActivity).apply {
-                gravity = Gravity.CENTER
-                addView(circleButton("▼", NativeLib.BTN_DOWN, dp(46), Color.WHITE))
-            }
-            addView(upRow)
-            addView(midRow)
-            addView(downRow)
         }
-
-        val leftStick = VirtualAnalogStickView(this, NativeLib.AXIS_LEFT_X, NativeLib.AXIS_LEFT_Y)
-        leftControls.addView(dpad)
-        leftControls.addView(leftStick, LinearLayout.LayoutParams(dp(106), dp(106)).apply {
-            leftMargin = dp(10)
-        })
-        controllerOverlay.addView(
-            leftControls,
-            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
-                setMargins(dp(16), 0, 0, dp(16))
+        notificationTitle = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        }
+        notificationMessage = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#C9D1D9"))
+            maxLines = 2
+        }
+        notificationTextColumn.addView(notificationTitle)
+        notificationTextColumn.addView(notificationMessage)
+        notificationBanner.addView(notificationTextColumn)
+        rootOverlay.addView(
+            notificationBanner,
+            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(56)
             }
         )
 
-        // Bottom-center: SELECT & START pill buttons
-        val centerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(pillButton("SELECT", NativeLib.BTN_SELECT, dp(72), dp(34)))
-            addView(pillButton("START", NativeLib.BTN_START, dp(72), dp(34)))
+        // Virtual PlayStation controller, using the layout saved by the controller editor
+        // (positions on the 1920x1080 reference grid, per-button size and pad opacity).
+        controls = ControllerLayout.load(this)
+        controllerOverlay = Ps1OverlayLayout(this).apply {
+            for (control in controls) {
+                val view = if (control.shape == ControlShape.STICK)
+                    VirtualAnalogStickView(
+                        this@EmulationActivity,
+                        control.axisX,
+                        control.axisY,
+                        control.drawableRes,
+                        control.knobDrawableRes
+                    )
+                else
+                    ps1Button(control.label, control.nativeButton, control.drawableRes)
+                addAt(view, control.left.toInt(), control.top.toInt(),
+                    control.scaledWidth.toInt(), control.scaledHeight.toInt())
+            }
         }
-        controllerOverlay.addView(
-            centerRow,
-            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dp(14)
-            }
-        )
-
-        // Right side: Virtual Right Analog Stick + Colored PlayStation Face Buttons
-        val rightControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-        }
-
-        val rightStick = VirtualAnalogStickView(this, NativeLib.AXIS_RIGHT_X, NativeLib.AXIS_RIGHT_Y)
-
-        val faceButtons = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-
-            val topFace = LinearLayout(this@EmulationActivity).apply {
-                gravity = Gravity.CENTER
-                addView(circleButton("△", NativeLib.BTN_TRIANGLE, dp(48), Color.parseColor("#3FB950")))
-            }
-            val midFace = LinearLayout(this@EmulationActivity).apply {
-                gravity = Gravity.CENTER
-                addView(circleButton("□", NativeLib.BTN_SQUARE, dp(48), Color.parseColor("#D2A8FF")))
-                addView(View(this@EmulationActivity), LinearLayout.LayoutParams(dp(34), dp(48)))
-                addView(circleButton("○", NativeLib.BTN_CIRCLE, dp(48), Color.parseColor("#F85149")))
-            }
-            val botFace = LinearLayout(this@EmulationActivity).apply {
-                gravity = Gravity.CENTER
-                addView(circleButton("✕", NativeLib.BTN_CROSS, dp(48), Color.parseColor("#58A6FF")))
-            }
-            addView(topFace)
-            addView(midFace)
-            addView(botFace)
-        }
-
-        rightControls.addView(rightStick, LinearLayout.LayoutParams(dp(106), dp(106)).apply {
-            rightMargin = dp(10)
-        })
-        rightControls.addView(faceButtons)
-        controllerOverlay.addView(
-            rightControls,
-            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
-                setMargins(0, 0, dp(16), dp(16))
-            }
-        )
+        controllerOverlay.alpha = ControllerLayout.opacity(this)
 
         controllerOverlay.visibility = if (touchControlsVisible) View.VISIBLE else View.GONE
         rootOverlay.addView(controllerOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         return rootOverlay
     }
 
-    private fun circleButton(label: String, ps1Button: Int, sizePx: Int, symbolColor: Int): TextView {
-        val normalBg = circleDrawable(Color.argb(0x44, 0, 0, 0), Color.argb(0x88, 255, 255, 255))
-        val pressedBg = circleDrawable(Color.argb(0x88, 31, 111, 235), Color.WHITE)
-
-        return TextView(this).apply {
-            text = label
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(symbolColor)
-            background = normalBg
-            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx).apply {
-                setMargins(dp(2), dp(2), dp(2), dp(2))
-            }
+    /** A virtual button styled by its own vector drawable (res/drawable/btn_*.xml). */
+    private fun ps1Button(label: String, ps1Button: Int, drawableRes: Int): ImageView {
+        return ImageView(this).apply {
+            contentDescription = label
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageResource(drawableRes)
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                        v.background = pressedBg
+                        v.isPressed = true
+                        v.alpha = 0.6f
+                        v.scaleX = 0.94f
+                        v.scaleY = 0.94f
                         NativeLib.nativeSetControllerButton(0, ps1Button, true)
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.background = normalBg
+                        v.isPressed = false
+                        v.alpha = 1f
+                        v.scaleX = 1f
+                        v.scaleY = 1f
                         NativeLib.nativeSetControllerButton(0, ps1Button, false)
                         true
                     }
@@ -444,41 +397,11 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun pillButton(label: String, ps1Button: Int, widthPx: Int, heightPx: Int): TextView {
-        val normalBg = pillDrawable(Color.argb(0x44, 0, 0, 0), Color.argb(0x88, 255, 255, 255))
-        val pressedBg = pillDrawable(Color.argb(0x88, 31, 111, 235), Color.WHITE)
-
-        return TextView(this).apply {
-            text = label
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = normalBg
-            layoutParams = LinearLayout.LayoutParams(widthPx, heightPx).apply {
-                setMargins(dp(4), dp(4), dp(4), dp(4))
-            }
-            setOnTouchListener { v, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                        v.background = pressedBg
-                        NativeLib.nativeSetControllerButton(0, ps1Button, true)
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.background = normalBg
-                        NativeLib.nativeSetControllerButton(0, ps1Button, false)
-                        true
-                    }
-                    else -> false
-                }
-            }
-        }
-    }
-
+    // Strictly square XMB controls: no circles, no pills.
     private fun circleDrawable(fillColor: Int, strokeColor: Int): GradientDrawable {
         return GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(2).toFloat()
             setColor(fillColor)
             setStroke(dp(1).coerceAtLeast(1), strokeColor)
         }
@@ -487,7 +410,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private fun pillDrawable(fillColor: Int, strokeColor: Int): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(18).toFloat()
+            cornerRadius = dp(2).toFloat()
             setColor(fillColor)
             setStroke(dp(1).coerceAtLeast(1), strokeColor)
         }
@@ -495,19 +418,69 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    /** Lays children out using the reference overlay XML coordinates (1920x1080, 16:9). */
+    private class Ps1OverlayLayout(context: Context) : FrameLayout(context) {
+
+        fun addAt(child: View, x: Int, y: Int, width: Int, height: Int) {
+            child.tag = intArrayOf(x, y, width, height)
+            addView(child)
+        }
+
+        private fun boundsOf(index: Int): IntArray? = getChildAt(index).tag as? IntArray
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            val height = MeasureSpec.getSize(heightMeasureSpec)
+            val scale = min(width / 1920f, height / 1080f)
+            for (i in 0 until childCount) {
+                val bounds = boundsOf(i) ?: continue
+                val childWidth = (bounds[2] * scale).toInt().coerceAtLeast(1)
+                val childHeight = (bounds[3] * scale).toInt().coerceAtLeast(1)
+                getChildAt(i).measure(
+                    MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(childHeight, MeasureSpec.EXACTLY)
+                )
+            }
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            val width = right - left
+            val height = bottom - top
+            val scale = min(width / 1920f, height / 1080f)
+            val offsetX = (width - 1920f * scale) / 2f
+            val offsetY = (height - 1080f * scale) / 2f
+            for (i in 0 until childCount) {
+                val bounds = boundsOf(i) ?: continue
+                val child = getChildAt(i)
+                val childLeft = (offsetX + bounds[0] * scale).toInt()
+                val childTop = (offsetY + bounds[1] * scale).toInt()
+                child.layout(childLeft, childTop, childLeft + child.measuredWidth, childTop + child.measuredHeight)
+            }
+        }
+    }
+
     private inner class VirtualAnalogStickView(
         context: Context,
         private val axisX: Int,
-        private val axisY: Int
+        private val axisY: Int,
+        baseDrawableRes: Int,
+        knobDrawableRes: Int
     ) : FrameLayout(context) {
 
-        private val knobSizePx = dp(44)
-        private val knobView: View
+        private var knobSizePx = dp(56)
+        private val knobView: ImageView
 
         init {
-            background = circleDrawable(Color.argb(0x33, 0, 0, 0), Color.argb(0x77, 255, 255, 255))
-            knobView = View(context).apply {
-                background = circleDrawable(Color.argb(0x66, 255, 255, 255), Color.argb(0xAA, 255, 255, 255))
+            val baseView = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageResource(baseDrawableRes)
+            }
+            addView(baseView, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+            knobView = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageResource(knobDrawableRes)
             }
             addView(knobView, LayoutParams(knobSizePx, knobSizePx, Gravity.CENTER))
 
@@ -543,16 +516,23 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
         }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            val newKnobSize = (min(w, h) * 0.67f).toInt().coerceAtLeast(1)
+            if (newKnobSize != knobSizePx) {
+                knobSizePx = newKnobSize
+                val params = knobView.layoutParams as LayoutParams
+                params.width = knobSizePx
+                params.height = knobSizePx
+                knobView.layoutParams = params
+            }
+        }
     }
 
     private fun toggleFastForward() {
         fastForward = !fastForward
         NativeLib.nativeSetFastForward(fastForward)
-        ffButton.background = if (fastForward) {
-            pillDrawable(Color.argb(0x99, 31, 111, 235), Color.WHITE)
-        } else {
-            pillDrawable(Color.argb(0x55, 0, 0, 0), Color.argb(0x88, 255, 255, 255))
-        }
     }
 
     private fun applyCurrentGraphicsSettings() {
@@ -570,96 +550,156 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     private fun resumeFromMenu() {
         paused = false
+        if (::xmbMenuOverlay.isInitialized) {
+            if (xmbMenuOverlay.visibility == View.VISIBLE)
+                XmbSound.back(this)
+            xmbMenuOverlay.visibility = View.GONE
+        }
         NativeLib.nativePause(false)
         hideSystemUI()
     }
 
+    private fun hidePauseMenu() {
+        resumeFromMenu()
+    }
+
+    private fun buildXmbPauseMenu(): FrameLayout {
+        xmbMenuOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#C7000000"))
+            visibility = View.GONE
+            isClickable = true
+        }
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(18), dp(22), dp(10))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val headerText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        headerText.addView(TextView(this).apply {
+            text = "DuckStation XMB"
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            Xmb.shadow(this)
+        })
+        headerText.addView(TextView(this).apply {
+            text = if (bootBios) "BIOS • gerenciador" else gamePath.substringAfterLast('/')
+            textSize = 11f
+            setTextColor(0xAAFFFFFF.toInt())
+            typeface = Typeface.MONOSPACE
+            Xmb.shadow(this)
+        })
+        header.addView(headerText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+        val close = Xmb.squareIcon(this, "✕", 36, false, Color.WHITE, 16f).apply {
+            setOnClickListener { hidePauseMenu() }
+        }
+        header.addView(close, LinearLayout.LayoutParams(dp(36), dp(36)))
+        column.addView(header)
+
+        xmbMenuList = XmbItemList(this)
+        xmbMenuList.onItemActivated = { XmbSound.select(this) }
+        column.addView(xmbMenuList, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        xmbMenuOverlay.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        return xmbMenuOverlay
+    }
+
     private fun showPauseMenu() {
+        if (!::xmbMenuOverlay.isInitialized)
+            return
+
         paused = true
         NativeLib.nativePause(true)
-        val ffLabel = if (fastForward) "Fast Forward (On)" else "Fast Forward (Off)"
-        val turboLabel = if (turboEnabled) "Turbo Speed (On)" else "Turbo Speed (Off)"
-        val touchLabel = if (touchControlsVisible) "Hide Touch Controls" else "Show Touch Controls"
+        XmbSound.systemBrowse(this)
+        xmbMenuList.setItems(buildPauseMenuItems(), 0)
+        xmbMenuOverlay.visibility = View.VISIBLE
+    }
 
-        val items = arrayOf(
-            "Resume",
-            "Save State (Slots 1–5)",
-            "Load State (Slots 1–5)",
-            "Undo Load State",
-            ffLabel,
-            turboLabel,
-            "Graphics Settings (Live)",
-            "Texture Dump / Load (Live)",
-            "Cheats Menu",
-            "Next Disc",
-            "Previous Disc",
-            "Screenshot",
-            "Reset Console",
-            touchLabel,
-            "DuckStation Big Picture Menu",
-            "Exit Game"
-        )
-
-        AlertDialog.Builder(this)
-            .setTitle("DuckStation")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> resumeFromMenu()
-                    1 -> showSaveLoadSlotDialog(isSave = true)
-                    2 -> showSaveLoadSlotDialog(isSave = false)
-                    3 -> {
-                        NativeLib.nativeUndoLoadState()
-                        resumeFromMenu()
-                    }
-                    4 -> {
-                        toggleFastForward()
-                        resumeFromMenu()
-                    }
-                    5 -> {
-                        turboEnabled = !turboEnabled
-                        NativeLib.nativeSetTurbo(turboEnabled)
-                        resumeFromMenu()
-                    }
-                    6 -> showLiveGraphicsSettingsDialog()
-                    7 -> showLiveTextureSettingsDialog()
-                    8 -> {
-                        NativeLib.nativeToggleCheatsMenu()
-                        resumeFromMenu()
-                    }
-                    9 -> {
-                        NativeLib.nativeSwitchDisc(true)
-                        resumeFromMenu()
-                    }
-                    10 -> {
-                        NativeLib.nativeSwitchDisc(false)
-                        resumeFromMenu()
-                    }
-                    11 -> {
-                        NativeLib.nativeSaveScreenshot()
-                        Toast.makeText(this, "Screenshot saved", Toast.LENGTH_SHORT).show()
-                        resumeFromMenu()
-                    }
-                    12 -> {
-                        NativeLib.nativeReset()
-                        resumeFromMenu()
-                    }
-                    13 -> {
-                        touchControlsVisible = !touchControlsVisible
-                        PrefsHelper.prefs(this).edit()
-                            .putBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, touchControlsVisible)
-                            .apply()
-                        controllerOverlay.visibility = if (touchControlsVisible) View.VISIBLE else View.GONE
-                        resumeFromMenu()
-                    }
-                    14 -> {
-                        NativeLib.nativeToggleFullscreenPauseMenu()
-                        resumeFromMenu()
-                    }
-                    15 -> finish()
-                }
-            }
-            .setOnCancelListener { resumeFromMenu() }
-            .show()
+    private fun buildPauseMenuItems(): List<XmbItem> {
+        val items = mutableListOf<XmbItem>()
+        items.add(XmbItem("Retomar", "Continuar o jogo", "▶", Xmb.PS1_TRIANGLE) { hidePauseMenu() })
+        items.add(XmbItem("Salvar State", "Escolher slot de 1 a 5", "SAVE", Color.WHITE) {
+            showSaveLoadSlotDialog(isSave = true)
+        })
+        items.add(XmbItem("Carregar State", "Escolher slot de 1 a 5", "LOAD", Xmb.ACCENT) {
+            showSaveLoadSlotDialog(isSave = false)
+        })
+        items.add(XmbItem("Desfazer Load State", "Volta ao estado anterior ao último load", "UNDO", Color.WHITE) {
+            NativeLib.nativeUndoLoadState()
+            hidePauseMenu()
+        })
+        items.add(XmbItem(
+            "Fast Forward", if (fastForward) "Ativado" else "Desativado",
+            if (fastForward) "ON" else "OFF", Xmb.PS1_YELLOW
+        ) {
+            toggleFastForward()
+            hidePauseMenu()
+        })
+        items.add(XmbItem(
+            "Turbo Speed", if (turboEnabled) "Ativado" else "Desativado",
+            if (turboEnabled) "ON" else "OFF", Xmb.PS1_YELLOW
+        ) {
+            turboEnabled = !turboEnabled
+            NativeLib.nativeSetTurbo(turboEnabled)
+            hidePauseMenu()
+        })
+        items.add(XmbItem("Gráficos (Ao Vivo)", "Resolução, PGXP, widescreen e proporção", "GPU", Xmb.PS1_SQUARE) {
+            showLiveGraphicsSettingsDialog()
+        })
+        items.add(XmbItem("Texturas (Ao Vivo)", "Dump e substituição de texturas", "TEX", Xmb.PS1_SQUARE) {
+            showLiveTextureSettingsDialog()
+        })
+        items.add(XmbItem("Conquistas", "Lista de conquistas do RetroAchievements", "RA", Xmb.PS1_YELLOW) {
+            showAchievementsDialog()
+        })
+        items.add(XmbItem("Cheats", "Abrir o menu de cheats do DuckStation", "CHT", Color.WHITE) {
+            NativeLib.nativeToggleCheatsMenu()
+            hidePauseMenu()
+        })
+        items.add(XmbItem("Próximo Disco", "Trocar para o próximo disco do jogo", "DISC+", Color.WHITE) {
+            NativeLib.nativeSwitchDisc(true)
+            hidePauseMenu()
+        })
+        items.add(XmbItem("Disco Anterior", "Voltar para o disco anterior", "DISC-", Color.WHITE) {
+            NativeLib.nativeSwitchDisc(false)
+            hidePauseMenu()
+        })
+        items.add(XmbItem("Screenshot", "Salvar uma captura de tela", "PNG", Color.WHITE) {
+            NativeLib.nativeSaveScreenshot()
+            Toast.makeText(this, "Screenshot saved", Toast.LENGTH_SHORT).show()
+            hidePauseMenu()
+        })
+        items.add(XmbItem("Resetar Console", "Reiniciar o console emulado", "RESET", Xmb.PS1_CIRCLE) {
+            NativeLib.nativeReset()
+            hidePauseMenu()
+        })
+        items.add(XmbItem(
+            if (touchControlsVisible) "Ocultar Controles Touch" else "Mostrar Controles Touch",
+            "Overlay de controle virtual na tela",
+            if (touchControlsVisible) "HIDE" else "SHOW", Color.WHITE
+        ) {
+            touchControlsVisible = !touchControlsVisible
+            PrefsHelper.prefs(this).edit()
+                .putBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, touchControlsVisible)
+                .apply()
+            controllerOverlay.visibility = if (touchControlsVisible) View.VISIBLE else View.GONE
+            hidePauseMenu()
+        })
+        items.add(XmbItem("Menu Big Picture", "Abrir o menu interno do DuckStation", "BPM", Color.WHITE) {
+            NativeLib.nativeToggleFullscreenPauseMenu()
+            hidePauseMenu()
+        })
+        items.add(XmbItem("Sair do Jogo", "Encerrar a emulação", "EXIT", Xmb.PS1_CROSS) {
+            xmbMenuOverlay.visibility = View.GONE
+            finish()
+        })
+        return items
     }
 
     private fun showSaveLoadSlotDialog(isSave: Boolean) {
@@ -737,18 +777,26 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun applyCurrentTextureSettings() {
+        // Texture dumping/replacements require the texture cache, so keep it enabled while a feature is active.
+        if (!texCache && (texReplaceEnable || texReplaceVram || texPreload || texDump || texDumpVram)) {
+            texCache = true
+            PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, true).apply()
+        }
+
         NativeLib.nativeApplyTextureSettings(
             texReplaceEnable,
             texReplaceVram,
             texPreload,
             texDump,
             texDumpVram,
+            texCache,
             PrefsHelper.getTexturesDir(this)
         )
     }
 
     private fun showLiveTextureSettingsDialog() {
         val options = arrayOf(
+            "Enable Texture Cache (${if (texCache) "On" else "Off"})",
             "Dump Textures (${if (texDump) "On" else "Off"})",
             "Dump VRAM Writes (${if (texDumpVram) "On" else "Off"})",
             "Enable Texture Replacements (${if (texReplaceEnable) "On" else "Off"})",
@@ -759,18 +807,22 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
+                        texCache = !texCache
+                        PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, texCache).apply()
+                    }
+                    1 -> {
                         texDump = !texDump
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, texDump).apply()
                     }
-                    1 -> {
+                    2 -> {
                         texDumpVram = !texDumpVram
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, texDumpVram).apply()
                     }
-                    2 -> {
+                    3 -> {
                         texReplaceEnable = !texReplaceEnable
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, texReplaceEnable).apply()
                     }
-                    3 -> {
+                    4 -> {
                         texPreload = !texPreload
                         PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, texPreload).apply()
                     }
@@ -780,6 +832,179 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             }
             .setOnCancelListener { resumeFromMenu() }
             .show()
+    }
+
+    private fun showAchievementsDialog() {
+        val state = try {
+            NativeLib.nativeGetAchievementsState()
+        } catch (e: Throwable) {
+            Toast.makeText(this, "Achievements are unavailable.", Toast.LENGTH_SHORT).show()
+            resumeFromMenu()
+            return
+        }
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+
+        val header = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            text = if (state.size >= 15 && state[2] == "1") {
+                "Signed in as ${state[3]} — ${state[4]} points\n${state[6].ifEmpty { "No game detected" }}"
+            } else if (state.size >= 13 && state[12] == "1") {
+                "Signing in to RetroAchievements..."
+            } else {
+                "Not signed in. Open Settings > Achievements to log in."
+            }
+            setPadding(0, 0, 0, dp(8))
+        }
+        layout.addView(header)
+
+        val achievements = try {
+            NativeLib.nativeGetAchievementsList()
+        } catch (e: Throwable) {
+            emptyArray<String>()
+        }
+
+        if (achievements.isEmpty()) {
+            layout.addView(TextView(this).apply {
+                setTextColor(Color.parseColor("#AAAAB4"))
+                textSize = 14f
+                text = if (state.size >= 15 && state[2] == "1") {
+                    "No achievement data for this game yet."
+                } else {
+                    "Log in to see achievements for this game."
+                }
+            })
+        } else {
+            for (entry in achievements) {
+                val json = try {
+                    JSONObject(entry)
+                } catch (e: Throwable) {
+                    continue
+                }
+                val unlocked = json.optBoolean("unlocked", false)
+                val textView = TextView(this).apply {
+                    textSize = 14f
+                    setTextColor(if (unlocked) Color.parseColor("#8BE28B") else Color.WHITE)
+                    val title = json.optString("title")
+                    val description = json.optString("description")
+                    val points = json.optInt("points", 0)
+                    val progress = json.optString("measured_progress")
+                    text = buildString {
+                        append(title)
+                        append(" (")
+                        append(points)
+                        append(" pts)")
+                        if (unlocked)
+                            append(" ✔")
+                        if (description.isNotEmpty()) {
+                            append('\n')
+                            append(description)
+                        }
+                        if (!unlocked && progress.isNotEmpty()) {
+                            append("\nProgress: ")
+                            append(progress)
+                        }
+                    }
+                    setPadding(0, dp(6), 0, dp(6))
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val badge = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+                AchievementBadges.load(json.optString("badge_url"), badge)
+                row.addView(badge, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
+                row.addView(textView, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                layout.addView(row)
+            }
+        }
+
+        val scroll = ScrollView(this).apply { addView(layout) }
+
+        AlertDialog.Builder(this)
+            .setTitle("Achievements")
+            .setView(scroll)
+            .setPositiveButton("Close") { _, _ -> resumeFromMenu() }
+            .setOnCancelListener { resumeFromMenu() }
+            .show()
+    }
+
+    private fun startAchievementPolling() {
+        if (!achievementsEnabled || achievementPollHandler != null)
+            return
+
+        val handler = Handler(Looper.getMainLooper())
+        val runnable = object : Runnable {
+            override fun run() {
+                pollAchievementNotifications()
+                handler.postDelayed(this, 1000)
+            }
+        }
+        achievementPollHandler = handler
+        achievementPollRunnable = runnable
+        handler.postDelayed(runnable, 1000)
+    }
+
+    private fun stopAchievementPolling() {
+        achievementPollHandler?.let { handler ->
+            achievementPollRunnable?.let { handler.removeCallbacks(it) }
+        }
+        achievementPollHandler = null
+        achievementPollRunnable = null
+    }
+
+    private fun pollAchievementNotifications() {
+        val notifications = try {
+            NativeLib.nativePollAchievementNotifications()
+        } catch (e: Throwable) {
+            return
+        }
+
+        for (entry in notifications) {
+            val json = try {
+                JSONObject(entry)
+            } catch (e: Throwable) {
+                continue
+            }
+            val title = json.optString("title")
+            val message = json.optString("message")
+            if (title.isEmpty() && message.isEmpty())
+                continue
+            notificationQueue.addLast(Triple(title, message, json.optString("badge_url")))
+        }
+
+        if (!notificationShowing)
+            showNextAchievementNotification()
+    }
+
+    private fun showNextAchievementNotification() {
+        if (!::notificationBanner.isInitialized)
+            return
+        val next = notificationQueue.removeFirstOrNull() ?: return
+
+        notificationShowing = true
+        notificationTitle.text = next.first
+        notificationMessage.text = next.second
+        notificationMessage.visibility = if (next.second.isEmpty()) View.GONE else View.VISIBLE
+        AchievementBadges.load(next.third, notificationBadge)
+        notificationBanner.visibility = View.VISIBLE
+        XmbSound.favorite(this)
+        notificationHandler.postDelayed({ hideAchievementNotification() }, 4000)
+    }
+
+    private fun hideAchievementNotification() {
+        if (!::notificationBanner.isInitialized)
+            return
+        notificationBanner.visibility = View.GONE
+        notificationShowing = false
+        if (notificationQueue.isNotEmpty())
+            showNextAchievementNotification()
     }
 
     private fun hideSystemUI() {

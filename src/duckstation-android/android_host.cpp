@@ -969,6 +969,11 @@ std::vector<std::string> ScanGameDirectories(const std::vector<std::string>& dir
     formatted.append(std::to_string(entry.unlocked_achievements));
     formatted.push_back('\t');
     formatted.append(std::to_string(entry.unlocked_achievements_hc));
+    formatted.push_back('\t');
+    const bool has_ra_hash = std::any_of(entry.achievements_hash.begin(), entry.achievements_hash.end(),
+                                         [](u8 b) { return b != 0; });
+    if (has_ra_hash)
+      formatted.append(Achievements::GameHashToString(entry.achievements_hash).view());
     results.push_back(std::move(formatted));
   }
 
@@ -1272,13 +1277,16 @@ bool RefreshAchievementsProgress()
   if (!s_state.initialized.load(std::memory_order_acquire))
     return false;
   Error err;
-  return Achievements::RefreshAllProgressDatabase(ProgressCallback::NullProgressCallback, &err);
+  const bool ok = Achievements::RefreshAllProgressDatabase(ProgressCallback::NullProgressCallback, &err);
+  if (ok)
+    GameList::UpdateAllAchievementData();
+  return ok;
 }
 
-std::vector<std::string> GetGameAchievements(u32 game_id)
+std::vector<std::string> GetGameAchievements(u32 game_id, const std::string& game_hash)
 {
   std::vector<std::string> result;
-  if (game_id == 0)
+  if (game_id == 0 && game_hash.empty())
     return result;
 
   std::string username;
@@ -1299,6 +1307,7 @@ std::vector<std::string> GetGameAchievements(u32 game_id)
   game_params.username = username.c_str();
   game_params.api_token = api_token.c_str();
   game_params.game_id = game_id;
+  game_params.game_hash = (game_id == 0) ? game_hash.c_str() : nullptr;
 
   rc_api_request_t game_req = {};
   if (rc_api_init_fetch_game_data_request(&game_req, &game_params) != RC_OK)
@@ -1320,30 +1329,34 @@ std::vector<std::string> GetGameAchievements(u32 game_id)
     return result;
   }
 
+  const u32 resolved_game_id = game_resp.id;
   std::unordered_set<u32> unlocked_ids;
-  rc_api_fetch_user_unlocks_request_t unlock_params = {};
-  unlock_params.username = username.c_str();
-  unlock_params.api_token = api_token.c_str();
-  unlock_params.game_id = game_id;
-  unlock_params.hardcore = 0;
-
-  rc_api_request_t unlock_req = {};
-  if (rc_api_init_fetch_user_unlocks_request(&unlock_req, &unlock_params) == RC_OK)
+  if (resolved_game_id != 0)
   {
-    std::string unlock_body;
-    if (ExecuteRcApiRequest(unlock_req, &unlock_body))
+    rc_api_fetch_user_unlocks_request_t unlock_params = {};
+    unlock_params.username = username.c_str();
+    unlock_params.api_token = api_token.c_str();
+    unlock_params.game_id = resolved_game_id;
+    unlock_params.hardcore = 0;
+
+    rc_api_request_t unlock_req = {};
+    if (rc_api_init_fetch_user_unlocks_request(&unlock_req, &unlock_params) == RC_OK)
     {
-      rc_api_fetch_user_unlocks_response_t unlock_resp = {};
-      if (rc_api_process_fetch_user_unlocks_response(&unlock_resp, unlock_body.c_str()) == RC_OK &&
-          unlock_resp.response.succeeded)
+      std::string unlock_body;
+      if (ExecuteRcApiRequest(unlock_req, &unlock_body))
       {
-        for (u32 i = 0; i < unlock_resp.num_achievement_ids; i++)
-          unlocked_ids.insert(unlock_resp.achievement_ids[i]);
+        rc_api_fetch_user_unlocks_response_t unlock_resp = {};
+        if (rc_api_process_fetch_user_unlocks_response(&unlock_resp, unlock_body.c_str()) == RC_OK &&
+            unlock_resp.response.succeeded)
+        {
+          for (u32 i = 0; i < unlock_resp.num_achievement_ids; i++)
+            unlocked_ids.insert(unlock_resp.achievement_ids[i]);
+        }
+        rc_api_destroy_fetch_user_unlocks_response(&unlock_resp);
       }
-      rc_api_destroy_fetch_user_unlocks_response(&unlock_resp);
     }
+    rc_api_destroy_request(&unlock_req);
   }
-  rc_api_destroy_request(&unlock_req);
 
   result.reserve(game_resp.num_achievements);
   for (u32 i = 0; i < game_resp.num_achievements; i++)

@@ -139,8 +139,8 @@ std::vector<std::string> GetAchievementList();
 /// Refreshes RetroAchievements progress database for all games in the library.
 bool RefreshAchievementsProgress();
 
-/// Fetches achievements and user unlock status for a specific RetroAchievements game ID.
-std::vector<std::string> GetGameAchievements(u32 game_id);
+/// Fetches achievements and user unlock status for a specific RetroAchievements game ID or hash.
+std::vector<std::string> GetGameAchievements(u32 game_id, const std::string& game_hash);
 
 /// Returns and clears pending achievement notifications (JSON objects with title/message/badge_url).
 std::vector<std::string> PollAchievementNotifications();

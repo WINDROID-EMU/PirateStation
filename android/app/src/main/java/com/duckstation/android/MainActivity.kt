@@ -60,7 +60,8 @@ class MainActivity : Activity() {
         val achievementsGameId: Int = 0,
         val numAchievements: Int = 0,
         val unlockedAchievements: Int = 0,
-        val unlockedAchievementsHc: Int = 0
+        val unlockedAchievementsHc: Int = 0,
+        val achievementsHash: String = ""
     )
 
     private lateinit var categoryBar: XmbCategoryBar
@@ -577,20 +578,21 @@ class MainActivity : Activity() {
     }
 
     private fun presentLibraryAchievementsList() {
-        val gamesWithAch = allGames
-            .filter { it.achievementsGameId > 0 || it.numAchievements > 0 }
-            .sortedWith(compareByDescending<GameEntry> { it.unlockedAchievements }.thenBy { it.title.lowercase(Locale.ROOT) })
+        val gamesList = allGames
+            .filter { it.achievementsGameId > 0 || it.numAchievements > 0 || it.achievementsHash.isNotEmpty() }
+            .ifEmpty { allGames }
+            .sortedWith(
+                compareByDescending<GameEntry> { it.unlockedAchievements }
+                    .thenByDescending { it.numAchievements }
+                    .thenBy { it.title.lowercase(Locale.ROOT) }
+            )
 
-        if (gamesWithAch.isEmpty()) {
+        if (gamesList.isEmpty()) {
             XmbDialog.show(
                 activity = this,
                 title = "Conquistas da Biblioteca",
                 iconAsset = Xmb.ICON_ACHIEVEMENTS,
-                message = if (allGames.isEmpty()) {
-                    "Nenhum jogo encontrado na sua biblioteca. Adicione uma pasta de jogos na aba Sistema."
-                } else {
-                    "Nenhum dos ${allGames.size} jogos da biblioteca possui conquistas registradas no RetroAchievements para a sua conta."
-                },
+                message = "Nenhum jogo encontrado na sua biblioteca. Adicione uma pasta de jogos na aba Sistema.",
                 primaryLabel = "Atualizar",
                 onPrimary = { showLibraryAchievementsDialog(forceRefresh = true) },
                 secondaryLabel = "Fechar"
@@ -602,7 +604,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
 
-        gamesWithAch.forEachIndexed { idx, game ->
+        gamesList.forEachIndexed { idx, game ->
             val pct = if (game.numAchievements > 0) (game.unlockedAchievements * 100) / game.numAchievements else 0
             val rowBg = GradientDrawable().apply {
                 cornerRadius = dp(6).toFloat()
@@ -633,8 +635,13 @@ class MainActivity : Activity() {
                 Xmb.shadow(this)
             })
             val hcSuffix = if (game.unlockedAchievementsHc > 0) " • ${game.unlockedAchievementsHc} HC" else ""
+            val subText = if (game.numAchievements > 0) {
+                "${game.serial} • ${game.unlockedAchievements}/${game.numAchievements} conquistas ($pct%)$hcSuffix"
+            } else {
+                "${game.serial} • Toque para carregar conquistas"
+            }
             textCol.addView(TextView(this).apply {
-                text = "${game.serial} • ${game.unlockedAchievements}/${game.numAchievements} conquistas ($pct%)$hcSuffix"
+                text = subText
                 textSize = 12f
                 typeface = Xmb.regular(this@MainActivity)
                 setTextColor(if (game.unlockedAchievements > 0) Xmb.PS1_YELLOW else 0xBBFFFFFF.toInt())
@@ -659,11 +666,16 @@ class MainActivity : Activity() {
             addView(listLayout, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
-        val total = gamesWithAch.sumOf { it.numAchievements }
-        val unlocked = gamesWithAch.sumOf { it.unlockedAchievements }
+        val total = gamesList.sumOf { it.numAchievements }
+        val unlocked = gamesList.sumOf { it.unlockedAchievements }
+        val headerTitle = if (total > 0) {
+            "Conquistas da Biblioteca ($unlocked/$total)"
+        } else {
+            "Conquistas da Biblioteca (${gamesList.size} jogos)"
+        }
         XmbDialog.show(
             activity = this,
-            title = "Conquistas da Biblioteca ($unlocked/$total)",
+            title = headerTitle,
             iconAsset = Xmb.ICON_ACHIEVEMENTS,
             customContent = scroll,
             neutralLabel = "Atualizar",
@@ -683,7 +695,7 @@ class MainActivity : Activity() {
 
         Thread {
             val rawList = try {
-                NativeLib.nativeGetGameAchievements(game.achievementsGameId)
+                NativeLib.nativeGetGameAchievements(game.achievementsGameId, game.achievementsHash)
             } catch (_: Throwable) {
                 emptyArray()
             }
@@ -943,7 +955,8 @@ class MainActivity : Activity() {
                     achievementsGameId = parts.getOrNull(6)?.toIntOrNull() ?: 0,
                     numAchievements = parts.getOrNull(7)?.toIntOrNull() ?: 0,
                     unlockedAchievements = parts.getOrNull(8)?.toIntOrNull() ?: 0,
-                    unlockedAchievementsHc = parts.getOrNull(9)?.toIntOrNull() ?: 0
+                    unlockedAchievementsHc = parts.getOrNull(9)?.toIntOrNull() ?: 0,
+                    achievementsHash = parts.getOrNull(10).orEmpty()
                 )
             } else {
                 null

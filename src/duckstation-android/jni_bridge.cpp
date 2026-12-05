@@ -536,10 +536,12 @@ JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeRefreshA
 
 JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeGetGameAchievements(JNIEnv* env,
                                                                                                 jobject /*thiz*/,
-                                                                                                jint game_id)
+                                                                                                jint game_id,
+                                                                                                jstring game_hash)
 {
   return StdStringVectorToJStringArray(
-    env, AndroidHost::GetGameAchievements(static_cast<u32>(game_id > 0 ? game_id : 0)));
+    env, AndroidHost::GetGameAchievements(static_cast<u32>(game_id > 0 ? game_id : 0),
+                                          JStringToStdString(env, game_hash)));
 }
 
 JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativePollAchievementNotifications(

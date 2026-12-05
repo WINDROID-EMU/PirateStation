@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -47,14 +48,32 @@ object UpdateChecker {
     }
 
     fun checkForUpdates(activity: Activity, manual: Boolean) {
+        if (manual)
+            Toast.makeText(activity, "Verificando atualizações no GitHub...", Toast.LENGTH_SHORT).show()
+
         Thread {
             try {
                 val release = fetchLatestRelease()
                 val localBuild = BuildConfig.BUILD_NUMBER
                 val hasUpdate = release != null && release.buildNumber > localBuild
 
-                if (!hasUpdate)
+                if (!hasUpdate) {
+                    if (manual) {
+                        activity.runOnUiThread {
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                val msg = if (release == null) {
+                                    "Nenhuma release com APK encontrada no GitHub."
+                                } else {
+                                    "Você já está na versão mais recente.\n\n" +
+                                        "Versão atual: ${currentVersionLabel()}\n" +
+                                        "Última no GitHub: ${release.tagName}"
+                                }
+                                showMessage(activity, "Sem atualizações", msg)
+                            }
+                        }
+                    }
                     return@Thread
+                }
 
                 val latestRelease = release!!
                 if (!manual) {
@@ -69,8 +88,18 @@ object UpdateChecker {
                     if (!activity.isFinishing && !activity.isDestroyed)
                         showUpdateAvailableDialog(activity, latestRelease)
                 }
-            } catch (_: Exception) {
-                // Only notify when an update is available.
+            } catch (e: Exception) {
+                if (manual) {
+                    activity.runOnUiThread {
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            showMessage(
+                                activity,
+                                "Erro ao verificar atualizações",
+                                "Não foi possível consultar o GitHub.\n\nDetalhe: ${e.message ?: e.javaClass.simpleName}"
+                            )
+                        }
+                    }
+                }
             }
         }.start()
     }

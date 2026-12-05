@@ -3933,8 +3933,12 @@ void GPUTextureCache::ComposeTextureReplacements(HashCacheEntry* entry,
     return;
 
   // Clamp to max texture size
-  const float max_possible_scale =
+  float max_possible_scale =
     static_cast<float>(g_gpu_device->GetMaxTextureSize()) / static_cast<float>(TEXTURE_PAGE_WIDTH);
+#ifdef __ANDROID__
+  // Mobile unified memory cannot afford multi-hundred-MB 9600x9600 composed texture pages.
+  max_possible_scale = std::min(max_possible_scale, 2048.0f / static_cast<float>(TEXTURE_PAGE_WIDTH));
+#endif
   max_scale_x = std::min(max_scale_x, max_possible_scale);
   max_scale_y = std::min(max_scale_y, max_possible_scale);
 

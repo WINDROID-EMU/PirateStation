@@ -15,10 +15,14 @@
 #include "host.h"
 #include "system.h"
 
+#ifdef __ANDROID__
+#include "unzip.h"
+#else
 #include "util/dyn_libzip.h"
+#include "util/zip_helpers.h"
+#endif
 #include "util/imgui_manager.h"
 #include "util/translation.h"
-#include "util/zip_helpers.h"
 
 #include "common/assert.h"
 #include "common/bitutils.h"
@@ -109,6 +113,73 @@ private:
 class CheatArchive
 {
 public:
+#ifdef __ANDROID__
+#if defined(_DEBUG) || defined(_DEVEL)
+  ~CheatArchive() { DebugAssert(!m_unz); }
+#endif
+
+  ALWAYS_INLINE bool IsOpen() const { return m_unz != nullptr; }
+
+  bool Open(bool cheats)
+  {
+    if (m_unz)
+      return true;
+
+    const char* name = cheats ? "cheats.zip" : "patches.zip";
+    const std::string path = Path::Combine(EmuFolders::Resources, name);
+    m_unz = unzOpen(path.c_str());
+    if (!m_unz)
+    {
+      ERROR_LOG("Failed to open cheat archive {} at {}", name, path);
+      return false;
+    }
+
+    return true;
+  }
+
+  std::optional<std::string> ReadFile(const char* name) const
+  {
+    if (!m_unz)
+      return std::nullopt;
+
+    if (unzLocateFile(m_unz, name, 1) != UNZ_OK)
+      return std::nullopt;
+
+    unz_file_info info = {};
+    if (unzGetCurrentFileInfo(m_unz, &info, nullptr, 0, nullptr, 0, nullptr, 0) != UNZ_OK)
+      return std::nullopt;
+
+    if (unzOpenCurrentFile(m_unz) != UNZ_OK)
+      return std::nullopt;
+
+    std::string ret;
+    ret.resize(info.uncompressed_size);
+    if (!ret.empty())
+    {
+      const int read_bytes = unzReadCurrentFile(m_unz, ret.data(), static_cast<unsigned int>(ret.size()));
+      if (read_bytes < 0 || static_cast<size_t>(read_bytes) != ret.size())
+      {
+        unzCloseCurrentFile(m_unz);
+        return std::nullopt;
+      }
+    }
+
+    unzCloseCurrentFile(m_unz);
+    return ret;
+  }
+
+  void Close()
+  {
+    if (m_unz)
+    {
+      unzClose(m_unz);
+      m_unz = nullptr;
+    }
+  }
+
+private:
+  unzFile m_unz = nullptr;
+#else
 #if defined(_DEBUG) || defined(_DEVEL)
   ~CheatArchive()
   {
@@ -167,6 +238,7 @@ private:
   // copy of the archive in memory, as opposed to reading from disk.
   DynamicHeapArray<u8> m_data;
   ZipHelpers::ManagedZipT m_zip;
+#endif
 };
 
 } // namespace

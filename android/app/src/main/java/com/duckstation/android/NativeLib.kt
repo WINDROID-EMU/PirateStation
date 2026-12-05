@@ -75,6 +75,10 @@ object NativeLib {
     external fun nativeBootBIOS(): Boolean
     external fun nativeSetTurbo(enabled: Boolean)
     external fun nativeToggleCheatsMenu()
+    external fun nativeIsCheatsEnabled(): Boolean
+    external fun nativeSetCheatsEnabled(enabled: Boolean)
+    external fun nativeGetCheatList(): Array<String>
+    external fun nativeSetCheatEnabled(name: String, enabled: Boolean, optionValue: Int)
     external fun nativeApplyConsoleSettings(
         regionIndex: Int,
         cpuModeIndex: Int,

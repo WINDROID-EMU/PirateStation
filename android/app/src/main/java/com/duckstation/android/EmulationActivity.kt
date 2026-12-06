@@ -826,7 +826,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             iconAsset = Xmb.ICON_ACHIEVEMENTS_INGAME) {
             showAchievementsDialog()
         })
-        items.add(XmbItem("Cheats", "Abrir o menu de cheats do DuckStation", "CHT", Color.WHITE) {
+        items.add(XmbItem("Cheats", "Abrir o menu de cheats do DuckStation", "CHT", Color.WHITE,
+            iconAsset = Xmb.ICON_CHEATS_INGAME) {
             showCheatsDialog()
         })
         items.add(XmbItem("Trocar Disco", "Avançar ou voltar disco do jogo", "DISC", Color.WHITE,
@@ -1154,6 +1155,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                             XmbDialog.showItems(
                                 activity = this@EmulationActivity,
                                 title = displayName,
+                                iconAsset = Xmb.ICON_CHEATS_INGAME,
                                 items = labels,
                                 selectedIndex = checkedIndex
                             ) { which ->
@@ -1203,6 +1205,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         XmbDialog.show(
             activity = this,
             title = "Cheats (${entries.size})",
+            iconAsset = Xmb.ICON_CHEATS_INGAME,
             customContent = scroll,
             primaryLabel = "Fechar",
             onPrimary = { resumeFromMenu() },

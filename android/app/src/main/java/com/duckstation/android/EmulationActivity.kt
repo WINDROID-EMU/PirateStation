@@ -843,7 +843,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             editingControls = true
             startActivity(Intent(this, ControllerEditorActivity::class.java))
         })
-        items.add(XmbItem("Sair do Jogo", "Encerrar a emulação", "EXIT", Xmb.PS1_CROSS) {
+        items.add(XmbItem("Sair do Jogo", "Encerrar a emulação", "EXIT", Xmb.PS1_CROSS,
+            iconAsset = Xmb.ICON_EXIT_INGAME) {
             xmbMenuOverlay.visibility = View.GONE
             finish()
         })

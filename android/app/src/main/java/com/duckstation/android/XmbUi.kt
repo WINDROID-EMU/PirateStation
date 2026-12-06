@@ -445,10 +445,15 @@ class XmbWaveBackground(context: Context) : View(context) {
     private val backgroundPaint = Paint()
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val crestGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0xFFADC8FF.toInt()
+    }
     private val crestPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f
-        color = 0x55FFFFFF
+        strokeCap = Paint.Cap.ROUND
+        color = 0xFFE6F0FF.toInt()
     }
     private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -457,6 +462,8 @@ class XmbWaveBackground(context: Context) : View(context) {
     private val startTime = SystemClock.uptimeMillis()
     private var lastFrame = startTime
     private val particles = Array(46) { Particle() }
+    private val waveLayerCount = 4
+    private val waveShaders = arrayOfNulls<LinearGradient>(waveLayerCount)
 
     init {
         setBackgroundColor(Xmb.BG_BOT)
@@ -473,12 +480,29 @@ class XmbWaveBackground(context: Context) : View(context) {
         )
         glowPaint.shader = RadialGradient(
             w * 0.5f, h * 0.64f, max(w, h) * 0.66f,
-            intArrayOf(0x666E8DFF, Color.TRANSPARENT), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+            intArrayOf(0x556E8DFF, Color.TRANSPARENT), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
         )
         vignettePaint.shader = RadialGradient(
             w / 2f, h / 2f, max(w, h) * 0.8f,
-            intArrayOf(Color.TRANSPARENT, 0x99030A28.toInt()), floatArrayOf(0.45f, 1f), Shader.TileMode.CLAMP
+            intArrayOf(Color.TRANSPARENT, 0x80030A28.toInt()), floatArrayOf(0.5f, 1f), Shader.TileMode.CLAMP
         )
+
+        val hf = h.toFloat()
+        for (layer in 0 until waveLayerCount) {
+            val baseY = hf * (0.46f + layer * 0.065f)
+            val amplitude = min(hf * 0.085f, Xmb.dp(context, 64f).toFloat()) * (1f - layer * 0.1f)
+            val topAlpha = (0x6E - layer * 0x12).coerceAtLeast(0x28)
+            val midAlpha = (0x34 - layer * 0x08).coerceAtLeast(0x12)
+            val topColor = (topAlpha shl 24) or 0xB8D0FF
+            val midColor = (midAlpha shl 24) or 0x6C92FF
+            val botColor = 0x082946C0
+            waveShaders[layer] = LinearGradient(
+                0f, baseY - amplitude * 1.4f, 0f, hf,
+                intArrayOf(topColor, midColor, botColor),
+                floatArrayOf(0f, 0.35f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -494,10 +518,13 @@ class XmbWaveBackground(context: Context) : View(context) {
         canvas.drawRect(0f, 0f, w, h, backgroundPaint)
         canvas.drawRect(0f, 0f, w, h, glowPaint)
 
+        val crestStroke = Xmb.dp(context, 1.5f).toFloat()
+        val glowStroke = Xmb.dp(context, 6f).toFloat()
         val time = (now - startTime) * 0.00075f
-        for (layer in 0 until 3) {
-            val baseY = h * (0.50f + layer * 0.075f)
-            val amplitude = min(h * 0.075f, Xmb.dp(context, 58f).toFloat()) * (1f - layer * 0.12f)
+
+        for (layer in 0 until waveLayerCount) {
+            val baseY = h * (0.46f + layer * 0.065f)
+            val amplitude = min(h * 0.085f, Xmb.dp(context, 64f).toFloat()) * (1f - layer * 0.1f)
             val frequency = 0.0017f + layer * 0.00042f
             val phase = time * (1f + layer * 0.18f) + layer * 1.7f
 
@@ -522,21 +549,22 @@ class XmbWaveBackground(context: Context) : View(context) {
             path.lineTo(-24f, h + 24f)
             path.close()
 
-            wavePaint.shader = LinearGradient(
-                0f, baseY - amplitude, 0f, h,
-                intArrayOf(0x003E63E0, 0x993E63E0.toInt()), null, Shader.TileMode.CLAMP
-            )
-            wavePaint.alpha = (150 - layer * 30).coerceAtLeast(36)
-            wavePaint.color = 0xFF9DB8FF.toInt()
+            wavePaint.shader = waveShaders[layer]
             canvas.drawPath(path, wavePaint)
 
-            // Soft silk crest with a thinner highlight right under it.
-            crestPaint.alpha = (52 - layer * 10).coerceAtLeast(14)
-            crestPaint.strokeWidth = 1.1f
+            // Soft luminous halo along the wave crest, then a crisp silk edge and inner fold.
+            crestGlowPaint.strokeWidth = glowStroke
+            crestGlowPaint.alpha = (56 - layer * 10).coerceAtLeast(18)
+            canvas.drawPath(crestPath, crestGlowPaint)
+
+            crestPaint.strokeWidth = crestStroke
+            crestPaint.alpha = (155 - layer * 24).coerceAtLeast(64)
             canvas.drawPath(crestPath, crestPaint)
+
             canvas.save()
-            canvas.translate(0f, amplitude * 0.32f)
-            crestPaint.alpha = (28 - layer * 6).coerceAtLeast(8)
+            canvas.translate(0f, amplitude * 0.28f)
+            crestPaint.strokeWidth = crestStroke * 0.75f
+            crestPaint.alpha = (72 - layer * 12).coerceAtLeast(24)
             canvas.drawPath(crestPath, crestPaint)
             canvas.restore()
         }

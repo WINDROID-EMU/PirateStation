@@ -834,7 +834,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             iconAsset = Xmb.ICON_DISC_INGAME) {
             showDiscSwitchDialog()
         })
-        items.add(XmbItem("Resetar Console", "Reiniciar o console emulado", "RESET", Xmb.PS1_CIRCLE) {
+        items.add(XmbItem("Resetar Console", "Reiniciar o console emulado", "RESET", Xmb.PS1_CIRCLE,
+            iconAsset = Xmb.ICON_RESET_INGAME) {
             NativeLib.nativeReset()
             hidePauseMenu()
         })

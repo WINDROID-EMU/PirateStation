@@ -87,6 +87,7 @@ object Xmb {
     const val ICON_FASTFORWARD_INGAME = "xmb/menu/fastforward_ingame.png"
     const val ICON_CHEATS_INGAME = "xmb/menu/cheats_ingame.png"
     const val ICON_EXIT_INGAME = "xmb/menu/exit_ingame.png"
+    const val ICON_RESET_INGAME = "xmb/menu/reset_ingame.png"
     const val ICON_UI = "xmb/menu/ui.png"
     const val ICON_ADVANCED = "xmb/menu/advanced.png"
     const val ICON_SOUND = "xmb/menu/sound.png"

@@ -11,7 +11,7 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.duckstation.android"
+        applicationId = "com.piratestation.android"
         minSdk = 30
         targetSdk = 34
         versionCode = if (ciBuildNumber > 0) ciBuildNumber else 1

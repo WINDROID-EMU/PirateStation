@@ -406,14 +406,22 @@ void Shutdown()
 
 void SetSurface(ANativeWindow* window, int width, int height)
 {
-  bool had_window = false;
+  bool window_changed = false;
   {
     std::lock_guard lock(s_state.surface_mutex);
-    had_window = (s_state.window != nullptr);
-    if (s_state.window && s_state.window != window)
-      ANativeWindow_release(s_state.window);
+    window_changed = (s_state.window != window);
+    if (s_state.window == window)
+    {
+      if (window)
+        ANativeWindow_release(window);
+    }
+    else
+    {
+      if (s_state.window)
+        ANativeWindow_release(s_state.window);
+      s_state.window = window;
+    }
 
-    s_state.window = window;
     s_state.surface_width = width;
     s_state.surface_height = height;
   }
@@ -421,11 +429,44 @@ void SetSurface(ANativeWindow* window, int width, int height)
   if (!s_state.initialized.load(std::memory_order_acquire))
     return;
 
-  if (window && had_window)
+  if (!window)
+  {
+    // Destroy the swap chain before surfaceDestroyed() returns so the GPU thread does not
+    // continue presenting to a destroyed ANativeWindow.
+    std::mutex done_mutex;
+    std::condition_variable done_cv;
+    bool done = false;
+    Host::RunOnCoreThread([&]() {
+      if (System::IsValid() && VideoThread::HasGPUBackend())
+      {
+        VideoThread::RecreateRenderWindow();
+        VideoThread::RunOnThreadAndSync([]() {});
+      }
+      std::lock_guard lk(done_mutex);
+      done = true;
+      done_cv.notify_one();
+    });
+    std::unique_lock lk(done_mutex);
+    done_cv.wait_for(lk, std::chrono::seconds(2), [&]() { return done; });
+  }
+  else if (window_changed)
+  {
+    Host::RunOnCoreThread([]() {
+      if (System::IsValid() && VideoThread::HasGPUBackend())
+      {
+        VideoThread::RecreateRenderWindow();
+        VideoThread::PresentCurrentFrame();
+      }
+    });
+  }
+  else
   {
     Host::RunOnCoreThread([width, height]() {
       if (System::IsValid())
+      {
         VideoThread::ResizeRenderWindow(width, height, 1.0f, 60.0f);
+        VideoThread::PresentCurrentFrame();
+      }
     });
   }
 }
@@ -1898,13 +1939,13 @@ std::optional<WindowInfo> Host::AcquireRenderWindow(RenderAPI render_api, bool f
                                                     Error* error)
 {
   std::lock_guard lock(AndroidHost::s_state.surface_mutex);
+  WindowInfo wi;
   if (!AndroidHost::s_state.window)
   {
-    Error::SetStringView(error, "No Android ANativeWindow surface is currently attached.");
-    return std::nullopt;
+    wi.type = WindowInfoType::Surfaceless;
+    return wi;
   }
 
-  WindowInfo wi;
   wi.type = WindowInfoType::Android;
   wi.window_handle = AndroidHost::s_state.window;
   wi.surface_width = static_cast<u16>(std::max(0, AndroidHost::s_state.surface_width));

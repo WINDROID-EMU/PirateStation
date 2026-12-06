@@ -49,6 +49,7 @@ class SettingsActivity : Activity() {
     private lateinit var categoryBar: XmbCategoryBar
     private lateinit var itemList: XmbItemList
     private lateinit var statusLine: TextView
+    private lateinit var gamepadNav: XmbGamepadNavigator
 
     private var currentCategory = 0
     private var singleCategoryMode = false
@@ -121,10 +122,27 @@ class SettingsActivity : Activity() {
         content.addView(buildLegend(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         root.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        gamepadNav = XmbGamepadNavigator(this, categoryBar, itemList) { finish() }
         setContentView(root)
 
         categoryBar.select(initialCategory, notify = false)
         rebuildItems()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::gamepadNav.isInitialized) {
+            if (event.action == KeyEvent.ACTION_DOWN && gamepadNav.onKeyDown(event.keyCode, event))
+                return true
+            if (event.action == KeyEvent.ACTION_UP && gamepadNav.isNavKey(event.keyCode))
+                return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (::gamepadNav.isInitialized && gamepadNav.onGenericMotionEvent(event))
+            return true
+        return super.dispatchGenericMotionEvent(event)
     }
 
     override fun onResume() {

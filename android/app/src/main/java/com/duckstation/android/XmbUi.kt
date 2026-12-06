@@ -17,6 +17,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Handler
@@ -27,6 +28,9 @@ import android.text.util.Linkify
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -569,6 +573,9 @@ class XmbCategoryBar(context: Context) : HorizontalScrollView(context) {
     var selectedIndex: Int = 0
         private set
 
+    val categoryCount: Int
+        get() = cells.size
+
     var onCategorySelected: ((Int) -> Unit)? = null
 
     init {
@@ -719,6 +726,9 @@ class XmbItemList(context: Context) : ScrollView(context) {
     var selectedIndex: Int = 0
         private set
 
+    val itemCount: Int
+        get() = items.size
+
     var onItemActivated: ((Int) -> Unit)? = null
     var onItemLongClick: ((Int) -> Unit)? = null
     var onSelectionChanged: ((Int) -> Unit)? = null
@@ -752,6 +762,22 @@ class XmbItemList(context: Context) : ScrollView(context) {
         updateSelection(scroll = true)
         if (notify)
             onSelectionChanged?.invoke(selectedIndex)
+    }
+
+    fun activateSelected(): Boolean {
+        if (items.isEmpty())
+            return false
+        val idx = selectedIndex.coerceIn(0, items.lastIndex)
+        onItemActivated?.invoke(idx)
+        return true
+    }
+
+    fun longClickSelected(): Boolean {
+        if (items.isEmpty() || onItemLongClick == null)
+            return false
+        val idx = selectedIndex.coerceIn(0, items.lastIndex)
+        onItemLongClick?.invoke(idx)
+        return true
     }
 
     private fun rebuild() {
@@ -1065,7 +1091,42 @@ object XmbDialog {
         onCancel: (() -> Unit)? = null,
         widthFraction: Float = 0.62f
     ): Dialog {
-        val dialog = Dialog(activity)
+        val dialog = object : Dialog(activity) {
+            private var lastHatX = 0
+            private var lastHatY = 0
+
+            override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+                val isJoy = (ev.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+                    (ev.source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
+                if (isJoy && ev.action == MotionEvent.ACTION_MOVE) {
+                    val x = ev.getAxisValue(MotionEvent.AXIS_HAT_X).let { if (abs(it) > 0.2f) it else ev.getAxisValue(MotionEvent.AXIS_X) }
+                    val y = ev.getAxisValue(MotionEvent.AXIS_HAT_Y).let { if (abs(it) > 0.2f) it else ev.getAxisValue(MotionEvent.AXIS_Y) }
+                    val dirX = when { x < -0.55f -> -1; x > 0.55f -> 1; else -> 0 }
+                    val dirY = when { y < -0.55f -> -1; y > 0.55f -> 1; else -> 0 }
+                    var handled = false
+                    if (dirX != lastHatX) {
+                        lastHatX = dirX
+                        if (dirX != 0) {
+                            val code = if (dirX < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+                            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                            handled = true
+                        }
+                    }
+                    if (dirY != lastHatY) {
+                        lastHatY = dirY
+                        if (dirY != 0) {
+                            val code = if (dirY < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+                            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                            handled = true
+                        }
+                    }
+                    if (handled) return true
+                }
+                return super.dispatchGenericMotionEvent(ev)
+            }
+        }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setCancelable(cancelable)
         dialog.setCanceledOnTouchOutside(cancelable)
@@ -1168,10 +1229,19 @@ object XmbDialog {
             }
 
             fun addButton(label: String, primary: Boolean, dismissOnClick: Boolean, action: (() -> Unit)?) {
-                val btnBg = GradientDrawable().apply {
+                val normalBg = GradientDrawable().apply {
                     cornerRadius = dp(6f).toFloat()
                     setColor(if (primary) 0x38FFFFFF else 0x16FFFFFF)
                     setStroke(dp(1f).coerceAtLeast(1), if (primary) Color.WHITE else 0x55FFFFFF)
+                }
+                val focusedBg = GradientDrawable().apply {
+                    cornerRadius = dp(6f).toFloat()
+                    setColor(0x55FFFFFF)
+                    setStroke(dp(2f).coerceAtLeast(2), Color.WHITE)
+                }
+                val btnBg = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_focused), focusedBg)
+                    addState(intArrayOf(), normalBg)
                 }
                 val btn = TextView(activity).apply {
                     text = label
@@ -1214,6 +1284,27 @@ object XmbDialog {
             setDimAmount(0.62f)
             setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_BUTTON_B -> {
+                        if (cancelable) {
+                            XmbSound.back(activity)
+                            dialog.cancel()
+                            return@setOnKeyListener true
+                        }
+                    }
+                    KeyEvent.KEYCODE_BUTTON_A -> {
+                        val focused = dialog.currentFocus
+                        if (focused != null && focused !is EditText) {
+                            focused.performClick()
+                            return@setOnKeyListener true
+                        }
+                    }
+                }
+            }
+            false
+        }
         dialog.show()
         return dialog
     }
@@ -1235,13 +1326,23 @@ object XmbDialog {
         val listLayout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
         }
+        var initialFocusView: View? = null
 
         items.forEachIndexed { idx, label ->
             val active = idx == selectedIndex
-            val rowBg = GradientDrawable().apply {
+            val normalBg = GradientDrawable().apply {
                 cornerRadius = dp(6f).toFloat()
                 setColor(if (active) 0x36FFFFFF else 0x12FFFFFF)
                 setStroke(dp(1f).coerceAtLeast(1), if (active) Color.WHITE else 0x33FFFFFF)
+            }
+            val focusedBg = GradientDrawable().apply {
+                cornerRadius = dp(6f).toFloat()
+                setColor(0x4DFFFFFF)
+                setStroke(dp(2f).coerceAtLeast(2), Color.WHITE)
+            }
+            val rowBg = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), focusedBg)
+                addState(intArrayOf(), normalBg)
             }
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1256,6 +1357,8 @@ object XmbDialog {
                     onSelected(idx)
                 }
             }
+            if (active || (selectedIndex < 0 && idx == 0))
+                initialFocusView = row
             row.addView(TextView(activity).apply {
                 text = label
                 textSize = 14f
@@ -1291,6 +1394,125 @@ object XmbDialog {
             onSecondary = onCancel,
             onCancel = onCancel
         )
+        initialFocusView?.post { initialFocusView?.requestFocus() }
         return dialog
+    }
+}
+
+/** Gamepad/D-pad navigation helper for XMB category/item screens and overlay menus. */
+class XmbGamepadNavigator(
+    private val context: Context,
+    private val categoryBar: XmbCategoryBar? = null,
+    private val itemList: XmbItemList,
+    private val onCancel: (() -> Unit)? = null
+) {
+    private var lastAxisX = 0
+    private var lastAxisY = 0
+
+    fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN)
+            return false
+
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> moveItem(-1)
+            KeyEvent.KEYCODE_DPAD_DOWN -> moveItem(1)
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_BUTTON_L1 -> moveCategory(-1)
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_BUTTON_R1 -> moveCategory(1)
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                event.repeatCount == 0 && itemList.activateSelected()
+            }
+            KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y -> {
+                event.repeatCount == 0 && itemList.longClickSelected()
+            }
+            KeyEvent.KEYCODE_BUTTON_B -> {
+                if (event.repeatCount == 0 && onCancel != null) {
+                    XmbSound.back(context)
+                    onCancel.invoke()
+                    true
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
+    }
+
+    fun isNavKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_BUTTON_L1,
+        KeyEvent.KEYCODE_BUTTON_R1,
+        KeyEvent.KEYCODE_BUTTON_A,
+        KeyEvent.KEYCODE_BUTTON_B,
+        KeyEvent.KEYCODE_BUTTON_X,
+        KeyEvent.KEYCODE_BUTTON_Y,
+        KeyEvent.KEYCODE_DPAD_CENTER,
+        KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_NUMPAD_ENTER -> true
+        else -> false
+    }
+
+    fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val isJoystick = (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (event.source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
+        if (!isJoystick || event.action != MotionEvent.ACTION_MOVE)
+            return false
+
+        val threshold = 0.55f
+        val xVal = nonZeroAxis(event, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_X)
+        val yVal = nonZeroAxis(event, MotionEvent.AXIS_HAT_Y, MotionEvent.AXIS_Y)
+
+        val dirX = when {
+            xVal < -threshold -> -1
+            xVal > threshold -> 1
+            else -> 0
+        }
+        val dirY = when {
+            yVal < -threshold -> -1
+            yVal > threshold -> 1
+            else -> 0
+        }
+
+        var handled = false
+        if (dirX != lastAxisX) {
+            lastAxisX = dirX
+            if (dirX != 0)
+                handled = moveCategory(dirX) || handled
+        }
+        if (dirY != lastAxisY) {
+            lastAxisY = dirY
+            if (dirY != 0)
+                handled = moveItem(dirY) || handled
+        }
+        return handled
+    }
+
+    private fun nonZeroAxis(event: MotionEvent, primary: Int, secondary: Int): Float {
+        val v1 = event.getAxisValue(primary)
+        return if (abs(v1) > 0.2f) v1 else event.getAxisValue(secondary)
+    }
+
+    private fun moveCategory(delta: Int): Boolean {
+        val bar = categoryBar ?: return false
+        if (bar.visibility != View.VISIBLE || bar.categoryCount <= 1)
+            return false
+        val target = (bar.selectedIndex + delta).coerceIn(0, bar.categoryCount - 1)
+        if (target != bar.selectedIndex) {
+            bar.select(target, notify = true)
+        }
+        return true
+    }
+
+    private fun moveItem(delta: Int): Boolean {
+        if (itemList.itemCount <= 0)
+            return false
+        val target = (itemList.selectedIndex + delta).coerceIn(0, itemList.itemCount - 1)
+        if (target != itemList.selectedIndex) {
+            itemList.setSelected(target, notify = true)
+        }
+        return true
     }
 }

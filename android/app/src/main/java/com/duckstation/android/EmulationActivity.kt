@@ -89,6 +89,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     // In-game XMB quick menu (PS button / back key).
     private lateinit var xmbMenuOverlay: FrameLayout
     private lateinit var xmbMenuList: XmbItemList
+    private lateinit var pauseMenuNav: XmbGamepadNavigator
     private var pauseMenuItems: List<XmbItem> = emptyList()
     private var editingControls: Boolean = false
     private var inputManager: InputManager? = null
@@ -244,6 +245,45 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         NativeLib.nativeSetSurface(null, 0, 0)
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::xmbMenuOverlay.isInitialized && xmbMenuOverlay.visibility == View.VISIBLE) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    hidePauseMenu()
+                    return true
+                }
+                if (isGamepadEvent(event) && event.repeatCount == 0) {
+                    pressedKeys.add(event.keyCode)
+                    val pauseHk = hotkeyMappings[InputMapping.HotkeyAction.PAUSE_MENU]
+                    val isPauseHotkey = pauseHk != null && pauseHk.isSet && event.keyCode == pauseHk.keyCode &&
+                        (pauseHk.modKeyCode == 0 || pressedKeys.contains(pauseHk.modKeyCode))
+                    if (isPauseHotkey) {
+                        hidePauseMenu()
+                        return true
+                    }
+                }
+                if (::pauseMenuNav.isInitialized && pauseMenuNav.onKeyDown(event.keyCode, event))
+                    return true
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                pressedKeys.remove(event.keyCode)
+                if (::pauseMenuNav.isInitialized && pauseMenuNav.isNavKey(event.keyCode))
+                    return true
+            }
+            if (isGamepadEvent(event))
+                return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (::xmbMenuOverlay.isInitialized && xmbMenuOverlay.visibility == View.VISIBLE) {
+            if (::pauseMenuNav.isInitialized && pauseMenuNav.onGenericMotionEvent(event))
+                return true
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             if (::xmbMenuOverlay.isInitialized && xmbMenuOverlay.visibility == View.VISIBLE)
@@ -251,6 +291,21 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             else
                 showPauseMenu()
             return true
+        }
+        if (::xmbMenuOverlay.isInitialized && xmbMenuOverlay.visibility == View.VISIBLE) {
+            if (isGamepadEvent(event) && event.repeatCount == 0) {
+                pressedKeys.add(keyCode)
+                val pauseHk = hotkeyMappings[InputMapping.HotkeyAction.PAUSE_MENU]
+                val isPauseHotkey = pauseHk != null && pauseHk.isSet && keyCode == pauseHk.keyCode &&
+                    (pauseHk.modKeyCode == 0 || pressedKeys.contains(pauseHk.modKeyCode))
+                if (isPauseHotkey) {
+                    hidePauseMenu()
+                    return true
+                }
+            }
+            if (::pauseMenuNav.isInitialized && pauseMenuNav.onKeyDown(keyCode, event))
+                return true
+            return isGamepadEvent(event) || super.onKeyDown(keyCode, event)
         }
         if (isGamepadEvent(event)) {
             if (!externalControllerConnected) {
@@ -358,6 +413,12 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             event.action != MotionEvent.ACTION_MOVE
         ) {
             return super.onGenericMotionEvent(event)
+        }
+
+        if (::xmbMenuOverlay.isInitialized && xmbMenuOverlay.visibility == View.VISIBLE) {
+            if (::pauseMenuNav.isInitialized && pauseMenuNav.onGenericMotionEvent(event))
+                return true
+            return true
         }
 
         if (!externalControllerConnected) {
@@ -890,6 +951,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         column.addView(xmbMenuList, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
         xmbMenuOverlay.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        pauseMenuNav = XmbGamepadNavigator(this, null, xmbMenuList) { hidePauseMenu() }
         return xmbMenuOverlay
     }
 
@@ -1122,17 +1184,20 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         onCancel = { resumeFromMenu() }
                     ) { idx ->
                         resolutionScale = PrefsHelper.RESOLUTION_SCALES[idx]
+                        PrefsHelper.prefs(this).edit().putInt(PrefsHelper.KEY_RES_SCALE, resolutionScale).apply()
                         applyCurrentGraphicsSettings()
                         resumeFromMenu()
                     }
                 }
                 1 -> {
                     pgxpEnabled = !pgxpEnabled
+                    PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_PGXP, pgxpEnabled).apply()
                     applyCurrentGraphicsSettings()
                     resumeFromMenu()
                 }
                 2 -> {
                     widescreenHack = !widescreenHack
+                    PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_WIDESCREEN, widescreenHack).apply()
                     applyCurrentGraphicsSettings()
                     resumeFromMenu()
                 }
@@ -1146,6 +1211,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         onCancel = { resumeFromMenu() }
                     ) { idx ->
                         aspectRatioIndex = idx
+                        PrefsHelper.prefs(this).edit().putInt(PrefsHelper.KEY_ASPECT_RATIO, aspectRatioIndex).apply()
                         applyCurrentGraphicsSettings()
                         resumeFromMenu()
                     }
@@ -1182,6 +1248,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                 }
                 6 -> {
                     showFpsSpeed = !showFpsSpeed
+                    PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_SHOW_FPS, showFpsSpeed).apply()
                     applyCurrentGraphicsSettings()
                     resumeFromMenu()
                 }

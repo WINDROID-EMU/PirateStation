@@ -720,6 +720,7 @@ class XmbItemList(context: Context) : ScrollView(context) {
         private set
 
     var onItemActivated: ((Int) -> Unit)? = null
+    var onItemLongClick: ((Int) -> Unit)? = null
     var onSelectionChanged: ((Int) -> Unit)? = null
 
     init {
@@ -771,6 +772,13 @@ class XmbItemList(context: Context) : ScrollView(context) {
                     updateSelection(scroll = true)
                     onSelectionChanged?.invoke(index)
                     onItemActivated?.invoke(index)
+                }
+                setOnLongClickListener {
+                    selectedIndex = index
+                    updateSelection(scroll = true)
+                    onSelectionChanged?.invoke(index)
+                    onItemLongClick?.invoke(index)
+                    onItemLongClick != null
                 }
             }
 

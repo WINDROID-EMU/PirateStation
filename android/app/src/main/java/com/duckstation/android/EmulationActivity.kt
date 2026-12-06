@@ -64,6 +64,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private var pgxpEnabled: Boolean = false
     private var widescreenHack: Boolean = false
     private var trueColor: Boolean = true
+    private var msaaMode: Int = 0
+    private var downsampleMode: Int = 0
     private var showFpsSpeed: Boolean = false
     private var texReplaceEnable: Boolean = false
     private var texReplaceVram: Boolean = false
@@ -91,6 +93,12 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private var editingControls: Boolean = false
     private var inputManager: InputManager? = null
     private var externalControllerConnected: Boolean = false
+    private var keyToPs1Button: Map<Int, Int> = emptyMap()
+    private var axisToPs1Button: Map<Int, Int> = emptyMap()
+    private var hotkeyMappings: Map<InputMapping.HotkeyAction, InputMapping.HotkeyBinding> = emptyMap()
+    private var analogDeadzone: Float = AXIS_DEADZONE
+    private val pressedKeys = mutableSetOf<Int>()
+    private var fastForwardHeldByHotkey: Boolean = false
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) {
@@ -121,6 +129,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         pgxpEnabled = prefs.getBoolean(PrefsHelper.KEY_PGXP, false)
         widescreenHack = prefs.getBoolean(PrefsHelper.KEY_WIDESCREEN, false)
         trueColor = prefs.getBoolean(PrefsHelper.KEY_TRUE_COLOR, true)
+        msaaMode = prefs.getInt(PrefsHelper.KEY_MSAA_MODE, 0)
+        downsampleMode = prefs.getInt(PrefsHelper.KEY_DOWNSAMPLE_MODE, 0)
         showFpsSpeed = prefs.getBoolean(PrefsHelper.KEY_SHOW_FPS, false)
         touchControlsVisible = prefs.getBoolean(PrefsHelper.KEY_SHOW_TOUCH_CONTROLS, true)
         texReplaceEnable = prefs.getBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, false)
@@ -152,7 +162,31 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         inputManager = (getSystemService(Context.INPUT_SERVICE) as? InputManager)?.also {
             it.registerInputDeviceListener(inputDeviceListener, Handler(Looper.getMainLooper()))
         }
+        reloadInputMappings()
         updateTouchControlsVisibility()
+    }
+
+    private fun reloadInputMappings() {
+        val allBtns = InputMapping.getAllButtonMappings(this)
+        val keys = mutableMapOf<Int, Int>()
+        val axes = mutableMapOf<Int, Int>()
+        for ((ps1Btn, code) in allBtns) {
+            if (code > 0) keys[code] = ps1Btn
+            else if (code < 0) axes[-code] = ps1Btn
+        }
+        // Keep standard analog trigger fallback for L2/R2 when still using default keycodes.
+        if (allBtns[NativeLib.BTN_L2] == KeyEvent.KEYCODE_BUTTON_L2) {
+            axes.putIfAbsent(MotionEvent.AXIS_LTRIGGER, NativeLib.BTN_L2)
+            axes.putIfAbsent(MotionEvent.AXIS_BRAKE, NativeLib.BTN_L2)
+        }
+        if (allBtns[NativeLib.BTN_R2] == KeyEvent.KEYCODE_BUTTON_R2) {
+            axes.putIfAbsent(MotionEvent.AXIS_RTRIGGER, NativeLib.BTN_R2)
+            axes.putIfAbsent(MotionEvent.AXIS_GAS, NativeLib.BTN_R2)
+        }
+        keyToPs1Button = keys
+        axisToPs1Button = axes
+        hotkeyMappings = InputMapping.getAllHotkeys(this)
+        analogDeadzone = InputMapping.getDeadzoneFloat(this)
     }
 
     override fun onResume() {
@@ -167,6 +201,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             editingControls = false
             reloadControllerOverlay()
         }
+        reloadInputMappings()
         updateTouchControlsVisibility()
         startAchievementPolling()
     }
@@ -217,28 +252,105 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                 showPauseMenu()
             return true
         }
-        val button = mapKeyCodeToPS1Button(keyCode)
-        if (button >= 0 && isGamepadEvent(event)) {
+        if (isGamepadEvent(event)) {
             if (!externalControllerConnected) {
                 externalControllerConnected = true
                 if (::controllerOverlay.isInitialized)
                     controllerOverlay.visibility = View.GONE
             }
             if (event.repeatCount == 0) {
-                NativeLib.nativeSetControllerButton(0, button, true)
+                pressedKeys.add(keyCode)
+                if (handleHotkeyDown(keyCode))
+                    return true
+                val button = mapKeyCodeToPS1Button(keyCode)
+                if (button >= 0) {
+                    NativeLib.nativeSetControllerButton(0, button, true)
+                    return true
+                }
+            } else if (mapKeyCodeToPS1Button(keyCode) >= 0) {
+                return true
             }
-            return true
         }
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        pressedKeys.remove(keyCode)
+        if (fastForwardHeldByHotkey) {
+            val holdBinding = hotkeyMappings[InputMapping.HotkeyAction.FAST_FORWARD_HOLD]
+            if (holdBinding != null && (keyCode == holdBinding.keyCode || keyCode == holdBinding.modKeyCode)) {
+                fastForwardHeldByHotkey = false
+                fastForward = false
+                NativeLib.nativeSetFastForward(false)
+            }
+        }
         val button = mapKeyCodeToPS1Button(keyCode)
         if (button >= 0 && isGamepadEvent(event)) {
             NativeLib.nativeSetControllerButton(0, button, false)
             return true
         }
         return super.onKeyUp(keyCode, event)
+    }
+
+    private fun handleHotkeyDown(keyCode: Int): Boolean {
+        // Check combo hotkeys first so they take priority over single-button bindings.
+        for ((action, binding) in hotkeyMappings) {
+            if (binding.modKeyCode != 0 && keyCode == binding.keyCode && pressedKeys.contains(binding.modKeyCode)) {
+                executeHotkey(action)
+                return true
+            }
+        }
+        for ((action, binding) in hotkeyMappings) {
+            if (binding.modKeyCode == 0 && binding.isSet && keyCode == binding.keyCode) {
+                executeHotkey(action)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun executeHotkey(action: InputMapping.HotkeyAction) {
+        when (action) {
+            InputMapping.HotkeyAction.PAUSE_MENU -> {
+                if (::xmbMenuOverlay.isInitialized && xmbMenuOverlay.visibility == View.VISIBLE)
+                    hidePauseMenu()
+                else
+                    showPauseMenu()
+            }
+            InputMapping.HotkeyAction.FAST_FORWARD_TOGGLE -> {
+                toggleFastForward()
+                Toast.makeText(this, if (fastForward) "Fast Forward: ON" else "Fast Forward: OFF", Toast.LENGTH_SHORT).show()
+            }
+            InputMapping.HotkeyAction.FAST_FORWARD_HOLD -> {
+                fastForwardHeldByHotkey = true
+                fastForward = true
+                NativeLib.nativeSetFastForward(true)
+            }
+            InputMapping.HotkeyAction.QUICK_SAVE -> {
+                NativeLib.nativeSaveState(1)
+                Toast.makeText(this, "Salvo no Slot 1", Toast.LENGTH_SHORT).show()
+            }
+            InputMapping.HotkeyAction.QUICK_LOAD -> {
+                NativeLib.nativeLoadState(1)
+                Toast.makeText(this, "Carregado Slot 1", Toast.LENGTH_SHORT).show()
+            }
+            InputMapping.HotkeyAction.UNDO_LOAD -> {
+                NativeLib.nativeUndoLoadState()
+                Toast.makeText(this, "Load State desfeito", Toast.LENGTH_SHORT).show()
+            }
+            InputMapping.HotkeyAction.SCREENSHOT -> {
+                NativeLib.nativeSaveScreenshot()
+                Toast.makeText(this, "Screenshot salva", Toast.LENGTH_SHORT).show()
+            }
+            InputMapping.HotkeyAction.RESET_CONSOLE -> {
+                NativeLib.nativeReset()
+                Toast.makeText(this, "Console resetado", Toast.LENGTH_SHORT).show()
+            }
+            InputMapping.HotkeyAction.TOGGLE_ANALOG -> {
+                NativeLib.nativeSetControllerButton(0, NativeLib.BTN_ANALOG, true)
+                NativeLib.nativeSetControllerButton(0, NativeLib.BTN_ANALOG, false)
+            }
+        }
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
@@ -259,10 +371,15 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         NativeLib.nativeSetControllerAxis(0, NativeLib.AXIS_RIGHT_X, applyDeadzone(event.getAxisValue(MotionEvent.AXIS_Z)))
         NativeLib.nativeSetControllerAxis(0, NativeLib.AXIS_RIGHT_Y, applyDeadzone(event.getAxisValue(MotionEvent.AXIS_RZ)))
 
-        val l2 = event.getAxisValue(MotionEvent.AXIS_LTRIGGER).coerceAtLeast(event.getAxisValue(MotionEvent.AXIS_BRAKE))
-        val r2 = event.getAxisValue(MotionEvent.AXIS_RTRIGGER).coerceAtLeast(event.getAxisValue(MotionEvent.AXIS_GAS))
-        NativeLib.nativeSetControllerButton(0, NativeLib.BTN_L2, l2 > 0.25f)
-        NativeLib.nativeSetControllerButton(0, NativeLib.BTN_R2, r2 > 0.25f)
+        val buttonPressed = mutableMapOf<Int, Boolean>()
+        for ((axis, ps1Btn) in axisToPs1Button) {
+            val active = event.getAxisValue(axis) > 0.25f
+            if (active || buttonPressed[ps1Btn] != true)
+                buttonPressed[ps1Btn] = (buttonPressed[ps1Btn] == true) || active
+        }
+        for ((ps1Btn, pressed) in buttonPressed) {
+            NativeLib.nativeSetControllerButton(0, ps1Btn, pressed)
+        }
 
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X).let {
             when {
@@ -293,34 +410,17 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         return true
     }
 
-    private fun applyDeadzone(value: Float): Float = if (abs(value) < AXIS_DEADZONE) 0f else value
+    private fun applyDeadzone(value: Float): Float = if (abs(value) < analogDeadzone) 0f else value
 
     private fun isGamepadEvent(event: KeyEvent): Boolean {
         val src = event.source
-        return (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+        return KeyEvent.isGamepadButton(event.keyCode) ||
+            (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
             (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
             (src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
     }
 
-    private fun mapKeyCodeToPS1Button(keyCode: Int): Int = when (keyCode) {
-        KeyEvent.KEYCODE_BUTTON_A -> NativeLib.BTN_CROSS
-        KeyEvent.KEYCODE_BUTTON_B -> NativeLib.BTN_CIRCLE
-        KeyEvent.KEYCODE_BUTTON_X -> NativeLib.BTN_SQUARE
-        KeyEvent.KEYCODE_BUTTON_Y -> NativeLib.BTN_TRIANGLE
-        KeyEvent.KEYCODE_BUTTON_L1 -> NativeLib.BTN_L1
-        KeyEvent.KEYCODE_BUTTON_R1 -> NativeLib.BTN_R1
-        KeyEvent.KEYCODE_BUTTON_L2 -> NativeLib.BTN_L2
-        KeyEvent.KEYCODE_BUTTON_R2 -> NativeLib.BTN_R2
-        KeyEvent.KEYCODE_BUTTON_THUMBL -> NativeLib.BTN_L3
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> NativeLib.BTN_R3
-        KeyEvent.KEYCODE_BUTTON_START -> NativeLib.BTN_START
-        KeyEvent.KEYCODE_BUTTON_SELECT -> NativeLib.BTN_SELECT
-        KeyEvent.KEYCODE_DPAD_UP -> NativeLib.BTN_UP
-        KeyEvent.KEYCODE_DPAD_DOWN -> NativeLib.BTN_DOWN
-        KeyEvent.KEYCODE_DPAD_LEFT -> NativeLib.BTN_LEFT
-        KeyEvent.KEYCODE_DPAD_RIGHT -> NativeLib.BTN_RIGHT
-        else -> -1
-    }
+    private fun mapKeyCodeToPS1Button(keyCode: Int): Int = keyToPs1Button[keyCode] ?: -1
 
     private fun buildTouchOverlay(): FrameLayout {
         val rootOverlay = FrameLayout(this)
@@ -725,7 +825,9 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             aspectRatioIndex,
             trueColor,
             showFpsSpeed,
-            showFpsSpeed
+            showFpsSpeed,
+            msaaMode,
+            downsampleMode
         )
     }
 
@@ -822,6 +924,20 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             iconAsset = Xmb.ICON_GRAPHICS_INGAME) {
             showLiveGraphicsAndTexturesDialog()
         })
+        if (!bootBios) {
+            items.add(XmbItem("Configurações do Jogo", "Sobrescrever ajustes apenas para este jogo", "INI", Xmb.ACCENT,
+                iconAsset = Xmb.ICON_UI) {
+                val info = NativeLib.nativeGetRunningGameInfo()
+                if (info.size >= 2 && info[0].isNotEmpty()) {
+                    startActivity(Intent(this, SettingsActivity::class.java).apply {
+                        putExtra(SettingsActivity.EXTRA_GAME_SERIAL, info[0])
+                        putExtra(SettingsActivity.EXTRA_GAME_TITLE, info[1])
+                    })
+                } else {
+                    Toast.makeText(this, "Serial do jogo indisponível", Toast.LENGTH_SHORT).show()
+                }
+            })
+        }
         items.add(XmbItem("Conquistas", "Lista de conquistas do RetroAchievements", "RA", Xmb.PS1_YELLOW,
             iconAsset = Xmb.ICON_ACHIEVEMENTS_INGAME) {
             showAchievementsDialog()
@@ -978,6 +1094,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             "PGXP (${if (pgxpEnabled) "On" else "Off"})",
             "Widescreen Hack (${if (widescreenHack) "On" else "Off"})",
             "Aspect Ratio (${PrefsHelper.ASPECT_RATIO_LABELS[aspectRatioIndex.coerceIn(0, 3)]})",
+            "MSAA / SSAA (${PrefsHelper.MSAA_MODE_LABELS[msaaMode.coerceIn(0, 6)]})",
+            "Downsampling (${PrefsHelper.DOWNSAMPLE_MODE_LABELS[downsampleMode.coerceIn(0, 2)]})",
             "Show FPS & Speed (${if (showFpsSpeed) "On" else "Off"})",
             "Enable Texture Cache (${if (texCache) "On" else "Off"})",
             "Dump Textures (${if (texDump) "On" else "Off"})",
@@ -1033,35 +1151,65 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                     }
                 }
                 4 -> {
+                    XmbDialog.showItems(
+                        activity = this,
+                        title = "Antialiasing (MSAA / SSAA)",
+                        iconAsset = Xmb.ICON_GRAPHICS_INGAME,
+                        items = PrefsHelper.MSAA_MODE_LABELS,
+                        selectedIndex = msaaMode.coerceIn(0, 6),
+                        onCancel = { resumeFromMenu() }
+                    ) { idx ->
+                        msaaMode = idx
+                        PrefsHelper.prefs(this).edit().putInt(PrefsHelper.KEY_MSAA_MODE, idx).apply()
+                        applyCurrentGraphicsSettings()
+                        resumeFromMenu()
+                    }
+                }
+                5 -> {
+                    XmbDialog.showItems(
+                        activity = this,
+                        title = "Downsampling (SSAA / Adaptativo)",
+                        iconAsset = Xmb.ICON_GRAPHICS_INGAME,
+                        items = PrefsHelper.DOWNSAMPLE_MODE_LABELS,
+                        selectedIndex = downsampleMode.coerceIn(0, 2),
+                        onCancel = { resumeFromMenu() }
+                    ) { idx ->
+                        downsampleMode = idx
+                        PrefsHelper.prefs(this).edit().putInt(PrefsHelper.KEY_DOWNSAMPLE_MODE, idx).apply()
+                        applyCurrentGraphicsSettings()
+                        resumeFromMenu()
+                    }
+                }
+                6 -> {
                     showFpsSpeed = !showFpsSpeed
                     applyCurrentGraphicsSettings()
                     resumeFromMenu()
                 }
-                5 -> {
+                7 -> {
                     texCache = !texCache
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, texCache).apply()
                     applyCurrentTextureSettings()
                     resumeFromMenu()
                 }
-                6 -> {
+                8 -> {
                     texDump = !texDump
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, texDump).apply()
                     applyCurrentTextureSettings()
                     resumeFromMenu()
                 }
-                7 -> {
+                9 -> {
                     texDumpVram = !texDumpVram
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, texDumpVram).apply()
                     applyCurrentTextureSettings()
                     resumeFromMenu()
                 }
-                8 -> {
+                10 -> {
                     texReplaceEnable = !texReplaceEnable
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, texReplaceEnable).apply()
                     applyCurrentTextureSettings()
                     resumeFromMenu()
                 }
-                9 -> {
+                11 -> {
                     texPreload = !texPreload
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, texPreload).apply()
                     applyCurrentTextureSettings()

@@ -68,7 +68,8 @@ void ToggleFullscreenPauseMenu();
 
 /// Applies graphics and OSD settings (and live-reloads if system is running).
 void ApplyGraphicsSettings(int resolution_scale, int texture_filter_index, bool pgxp, bool widescreen_hack,
-                           int aspect_ratio_index, bool true_color, bool show_fps, bool show_speed);
+                           int aspect_ratio_index, bool true_color, bool show_fps, bool show_speed,
+                           int msaa_mode, int downsample_mode);
 
 /// Applies audio volume (0..100) and mute state.
 void ApplyAudioSettings(int volume, bool muted);
@@ -144,5 +145,18 @@ std::vector<std::string> GetGameAchievements(u32 game_id, const std::string& gam
 
 /// Returns and clears pending achievement notifications (JSON objects with title/message/badge_url).
 std::vector<std::string> PollAchievementNotifications();
+
+/// Returns [serial, title] if a game is currently running, or an empty vector otherwise.
+std::vector<std::string> GetRunningGameInfo();
+
+/// Returns per-game setting overrides as "section\tkey\tvalue" strings for the given serial.
+std::vector<std::string> GetGameSettings(const std::string& serial);
+
+/// Sets or clears (when value is empty) a per-game setting override and reloads live if running.
+bool SetGameSetting(const std::string& serial, const std::string& section, const std::string& key,
+                    const std::string& value);
+
+/// Clears all per-game setting overrides (except cheats/patches) for the given serial.
+bool ClearGameSettings(const std::string& serial);
 
 } // namespace AndroidHost

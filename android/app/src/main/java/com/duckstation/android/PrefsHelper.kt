@@ -22,6 +22,8 @@ object PrefsHelper {
     const val KEY_PGXP = "pgxp"
     const val KEY_WIDESCREEN = "widescreen"
     const val KEY_TRUE_COLOR = "true_color"
+    const val KEY_MSAA_MODE = "msaa_mode"
+    const val KEY_DOWNSAMPLE_MODE = "downsample_mode"
     const val KEY_FAST_BOOT = "fast_boot"
     const val KEY_SHOW_FPS = "show_fps"
     const val KEY_ANALOG_CONTROLLER = "analog_controller"
@@ -52,6 +54,16 @@ object PrefsHelper {
     )
     val TEXTURE_FILTER_LABELS = arrayOf("Nearest", "Bilinear", "Sharp Bilinear", "xBR")
     val ASPECT_RATIO_LABELS = arrayOf("Auto (Game Native)", "4:3", "16:9", "Fullscreen (Stretch To Fill)")
+    val MSAA_MODE_LABELS = arrayOf(
+        "Desativado",
+        "2x MSAA",
+        "4x MSAA",
+        "8x MSAA",
+        "2x SSAA",
+        "4x SSAA",
+        "8x SSAA"
+    )
+    val DOWNSAMPLE_MODE_LABELS = arrayOf("Desativado", "Box (SSAA)", "Adaptativo")
     val RENDERER_LABELS = arrayOf("OpenGL ES 3", "Vulkan", "Software")
     val AUDIO_BACKEND_LABELS = arrayOf("AAudio (Cubeb)", "SDL", "Null (Mute)")
     val CONSOLE_REGION_LABELS = arrayOf("Auto-Detect", "NTSC-J (Japan)", "NTSC-U/C (North America)", "PAL (Europe)")
@@ -98,6 +110,8 @@ object PrefsHelper {
         val pgxp = p.getBoolean(KEY_PGXP, false)
         val widescreen = p.getBoolean(KEY_WIDESCREEN, false)
         val trueColor = p.getBoolean(KEY_TRUE_COLOR, true)
+        val msaaMode = p.getInt(KEY_MSAA_MODE, 0)
+        val downsampleMode = p.getInt(KEY_DOWNSAMPLE_MODE, 0)
         val fastBoot = p.getBoolean(KEY_FAST_BOOT, false)
         val showFps = p.getBoolean(KEY_SHOW_FPS, false)
         val analogController = p.getBoolean(KEY_ANALOG_CONTROLLER, true)
@@ -134,7 +148,9 @@ object PrefsHelper {
             aspectRatio,
             trueColor,
             showFps,
-            showFps
+            showFps,
+            msaaMode,
+            downsampleMode
         )
         NativeLib.nativeApplySystemSettings(fastBoot, analogController)
         NativeLib.nativeApplyTextureSettings(

@@ -341,12 +341,14 @@ JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeToggleFullsc
 
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyGraphicsSettings(
   JNIEnv* /*env*/, jobject /*thiz*/, jint resolution_scale, jint texture_filter_index, jboolean pgxp,
-  jboolean widescreen_hack, jint aspect_ratio_index, jboolean true_color, jboolean show_fps, jboolean show_speed)
+  jboolean widescreen_hack, jint aspect_ratio_index, jboolean true_color, jboolean show_fps, jboolean show_speed,
+  jint msaa_mode, jint downsample_mode)
 {
   AndroidHost::ApplyGraphicsSettings(static_cast<int>(resolution_scale), static_cast<int>(texture_filter_index),
                                      pgxp == JNI_TRUE, widescreen_hack == JNI_TRUE,
                                      static_cast<int>(aspect_ratio_index), true_color == JNI_TRUE,
-                                     show_fps == JNI_TRUE, show_speed == JNI_TRUE);
+                                     show_fps == JNI_TRUE, show_speed == JNI_TRUE, static_cast<int>(msaa_mode),
+                                     static_cast<int>(downsample_mode));
 }
 
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyAudioSettings(JNIEnv* /*env*/,
@@ -548,6 +550,35 @@ JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativePoll
   JNIEnv* env, jobject /*thiz*/)
 {
   return StdStringVectorToJStringArray(env, AndroidHost::PollAchievementNotifications());
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeGetRunningGameInfo(JNIEnv* env,
+                                                                                             jobject /*thiz*/)
+{
+  return StdStringVectorToJStringArray(env, AndroidHost::GetRunningGameInfo());
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_duckstation_android_NativeLib_nativeGetGameSettings(JNIEnv* env,
+                                                                                          jobject /*thiz*/,
+                                                                                          jstring serial)
+{
+  return StdStringVectorToJStringArray(env, AndroidHost::GetGameSettings(JStringToStdString(env, serial)));
+}
+
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeSetGameSetting(JNIEnv* env, jobject /*thiz*/,
+                                                                                       jstring serial, jstring section,
+                                                                                       jstring key, jstring value)
+{
+  return AndroidHost::SetGameSetting(JStringToStdString(env, serial), JStringToStdString(env, section),
+                                     JStringToStdString(env, key), JStringToStdString(env, value)) ?
+           JNI_TRUE :
+           JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeClearGameSettings(JNIEnv* env, jobject /*thiz*/,
+                                                                                         jstring serial)
+{
+  return AndroidHost::ClearGameSettings(JStringToStdString(env, serial)) ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

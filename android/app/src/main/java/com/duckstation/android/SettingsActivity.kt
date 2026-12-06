@@ -14,6 +14,9 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -37,6 +40,8 @@ class SettingsActivity : Activity() {
 
     companion object {
         const val EXTRA_CATEGORY = "extra_category"
+        const val EXTRA_GAME_SERIAL = "extra_game_serial"
+        const val EXTRA_GAME_TITLE = "extra_game_title"
         private const val REQUEST_PICK_BIOS = 3001
         private const val REQUEST_ADD_GAME_DIR = 3002
     }
@@ -47,6 +52,9 @@ class SettingsActivity : Activity() {
 
     private var currentCategory = 0
     private var singleCategoryMode = false
+    private var gameSerial = ""
+    private var gameTitle = ""
+    private val perGameMode: Boolean get() = gameSerial.isNotEmpty()
     private lateinit var titleView: TextView
     private val categorySelection = IntArray(10)
     private val categoryItems = mutableListOf<MutableList<XmbItem>>()
@@ -68,7 +76,9 @@ class SettingsActivity : Activity() {
 
         repeat(categoryLabels.size) { categoryItems.add(mutableListOf()) }
 
-        val hasCategoryExtra = intent.hasExtra(EXTRA_CATEGORY)
+        gameSerial = intent.getStringExtra(EXTRA_GAME_SERIAL).orEmpty()
+        gameTitle = intent.getStringExtra(EXTRA_GAME_TITLE).orEmpty()
+        val hasCategoryExtra = intent.hasExtra(EXTRA_CATEGORY) || perGameMode
         val initialCategory = intent.getIntExtra(EXTRA_CATEGORY, 0).coerceIn(0, categoryLabels.lastIndex)
         singleCategoryMode = hasCategoryExtra
         currentCategory = initialCategory
@@ -172,7 +182,11 @@ class SettingsActivity : Activity() {
         row.addView(back, LinearLayout.LayoutParams(Xmb.dp(this, 36f), Xmb.dp(this, 36f)))
 
         titleView = TextView(this).apply {
-            text = if (singleCategoryMode) categoryLabels[currentCategory] else ""
+            text = when {
+                perGameMode -> "Jogo: ${gameTitle.ifEmpty { gameSerial }}"
+                singleCategoryMode -> categoryLabels[currentCategory]
+                else -> ""
+            }
             textSize = 18f
             typeface = Xmb.bold(this@SettingsActivity)
             setTextColor(Color.WHITE)
@@ -246,6 +260,10 @@ class SettingsActivity : Activity() {
 
     private fun buildCategoryItems(category: Int): MutableList<XmbItem> {
         val items = mutableListOf<XmbItem>()
+        if (perGameMode) {
+            buildPerGameItems(items)
+            return items
+        }
         when (category) {
             0 -> buildGeneralItems(items)
             1 -> buildBiosItems(items)
@@ -259,6 +277,163 @@ class SettingsActivity : Activity() {
             else -> buildControllerItems(items)
         }
         return items
+    }
+
+    private fun buildPerGameItems(items: MutableList<XmbItem>) {
+        val raw = NativeLib.nativeGetGameSettings(gameSerial)
+        val map = mutableMapOf<String, String>()
+        for (line in raw) {
+            val parts = line.split('\t', limit = 3)
+            if (parts.size == 3)
+                map["${parts[0]}/${parts[1]}"] = parts[2]
+        }
+
+        fun perGameList(
+            title: String,
+            section: String,
+            key: String,
+            labels: Array<String>,
+            values: Array<String>
+        ): XmbItem {
+            val currentVal = map["$section/$key"] ?: ""
+            val idx = values.indexOf(currentVal).let { if (it >= 0) it else 0 }
+            val isOverridden = idx > 0
+            return XmbItem(
+                title = title,
+                subtitle = if (isOverridden) "Sobrescrito: ${labels[idx]}" else "Usar configuração global",
+                badge = if (isOverridden) labels[idx] else "GLOBAL",
+                badgeColor = if (isOverridden) Xmb.ACCENT else 0x99FFFFFF.toInt()
+            ) {
+                XmbDialog.showItems(
+                    activity = this,
+                    title = title,
+                    items = labels,
+                    selectedIndex = idx
+                ) { which ->
+                    NativeLib.nativeSetGameSetting(gameSerial, section, key, values[which])
+                    rebuildItems()
+                }
+            }
+        }
+
+        fun perGameBool(title: String, section: String, key: String): XmbItem =
+            perGameList(
+                title, section, key,
+                arrayOf("Usar Global", "Ativado", "Desativado"),
+                arrayOf("", "true", "false")
+            )
+
+        items.add(perGameList(
+            "Renderer", "GPU", "Renderer",
+            arrayOf("Usar Global", "OpenGL ES 3", "Vulkan", "Software"),
+            arrayOf("", "OpenGL", "Vulkan", "Software")
+        ))
+        items.add(perGameList(
+            "Escala de Resolução Interna", "GPU", "ResolutionScale",
+            arrayOf("Usar Global", "1x Native", "2x (480p)", "3x (720p)", "4x (960p)", "5x (1080p)", "6x", "8x"),
+            arrayOf("", "1", "2", "3", "4", "5", "6", "8")
+        ))
+        items.add(perGameList(
+            "Filtro de Texturas", "GPU", "TextureFilter",
+            arrayOf("Usar Global", "Nearest", "Bilinear", "Sharp Bilinear", "xBR"),
+            arrayOf("", "Nearest", "Bilinear", "SharpBilinear", "xBR")
+        ))
+        items.add(perGameList(
+            "Proporção de Tela", "Display", "AspectRatio",
+            arrayOf("Usar Global", "Auto (Game Native)", "4:3", "16:9", "Fullscreen (Stretch To Fill)"),
+            arrayOf("", "Auto (Game Native)", "4:3", "16:9", "Stretch To Fill")
+        ))
+        items.add(perGameBool("Correção de Geometria (PGXP)", "GPU", "PGXPEnable"))
+        items.add(perGameBool("Widescreen Hack", "GPU", "WidescreenHack"))
+        items.add(perGameBool("True Color (24-bit)", "GPU", "TrueColor"))
+
+        // MSAA / SSAA combines GPU/Multisamples and GPU/PerSampleShading
+        run {
+            val ms = map["GPU/Multisamples"]?.toIntOrNull()
+            val pss = map["GPU/PerSampleShading"] == "true"
+            val msaaIdx = when {
+                ms == null && !map.containsKey("GPU/PerSampleShading") -> 0
+                ms == 2 && !pss -> 2
+                ms == 4 && !pss -> 3
+                ms == 8 && !pss -> 4
+                ms == 2 && pss -> 5
+                ms == 4 && pss -> 6
+                ms == 8 && pss -> 7
+                else -> 1
+            }
+            val msaaLabels = arrayOf("Usar Global", "Desativado", "2x MSAA", "4x MSAA", "8x MSAA", "2x SSAA", "4x SSAA", "8x SSAA")
+            val samples = arrayOf("", "1", "2", "4", "8", "2", "4", "8")
+            val ssaaFlags = arrayOf("", "false", "false", "false", "false", "true", "true", "true")
+            items.add(XmbItem(
+                title = "Antialiasing (MSAA / SSAA)",
+                subtitle = if (msaaIdx > 0) "Sobrescrito: ${msaaLabels[msaaIdx]}" else "Usar configuração global",
+                badge = if (msaaIdx > 0) msaaLabels[msaaIdx] else "GLOBAL",
+                badgeColor = if (msaaIdx > 0) Xmb.ACCENT else 0x99FFFFFF.toInt()
+            ) {
+                XmbDialog.showItems(
+                    activity = this,
+                    title = "Antialiasing (MSAA / SSAA)",
+                    items = msaaLabels,
+                    selectedIndex = msaaIdx
+                ) { which ->
+                    NativeLib.nativeSetGameSetting(gameSerial, "GPU", "Multisamples", samples[which])
+                    NativeLib.nativeSetGameSetting(gameSerial, "GPU", "PerSampleShading", ssaaFlags[which])
+                    rebuildItems()
+                }
+            })
+        }
+
+        items.add(perGameList(
+            "Downsampling (SSAA / Adaptativo)", "GPU", "DownsampleMode",
+            arrayOf("Usar Global", "Desativado", "Box (SSAA)", "Adaptativo"),
+            arrayOf("", "Disabled", "Box", "Adaptive")
+        ))
+        items.add(perGameList(
+            "Região do Console", "Console", "Region",
+            arrayOf("Usar Global", "Auto-Detect", "NTSC-J", "NTSC-U/C", "PAL"),
+            arrayOf("", "Auto", "NTSC-J", "NTSC-U", "PAL")
+        ))
+        items.add(perGameList(
+            "Modo de Execução da CPU", "CPU", "ExecutionMode",
+            arrayOf("Usar Global", "Interpreter", "Cached Interpreter", "Recompiler"),
+            arrayOf("", "Interpreter", "CachedInterpreter", "Recompiler")
+        ))
+        items.add(perGameBool("Fast Boot (pular abertura)", "BIOS", "PatchFastBoot"))
+        items.add(perGameList(
+            "Tipo de Controle (Porta 1)", "Controller1", "Type",
+            arrayOf("Usar Global", "Digital", "DualShock (Analógico)"),
+            arrayOf("", "DigitalController", "AnalogController")
+        ))
+        items.add(perGameList(
+            "Memory Card Slot 1", "MemoryCards", "Card1Type",
+            arrayOf("Usar Global", "None", "Shared", "Per-Game (Title)", "Per-Game (Serial)", "Non-Persistent"),
+            arrayOf("", "None", "Shared", "PerGameTitle", "PerGame", "NonPersistent")
+        ))
+        items.add(perGameList(
+            "Memory Card Slot 2", "MemoryCards", "Card2Type",
+            arrayOf("Usar Global", "None", "Shared", "Per-Game (Title)", "Per-Game (Serial)", "Non-Persistent"),
+            arrayOf("", "None", "Shared", "PerGameTitle", "PerGame", "NonPersistent")
+        ))
+
+        items.add(actionItem(
+            "Restaurar Padrão Global",
+            "Remove todas as configurações personalizadas deste jogo ($gameSerial)",
+            "RESET", Xmb.PS1_CIRCLE
+        ) {
+            XmbDialog.show(
+                activity = this,
+                title = "Restaurar Padrão Global",
+                iconAsset = Xmb.ICON_UI,
+                message = "Remover todas as sobrescritas de $gameTitle ($gameSerial)?",
+                primaryLabel = "Restaurar",
+                onPrimary = {
+                    NativeLib.nativeClearGameSettings(gameSerial)
+                    rebuildItems()
+                    Toast.makeText(this, "Configurações do jogo restauradas", Toast.LENGTH_SHORT).show()
+                },
+                secondaryLabel = "Cancelar"
+            )
+        })
     }
 
     private fun switchItem(
@@ -488,6 +663,18 @@ class SettingsActivity : Activity() {
             "Desativa o dithering de 15 bits para gradientes mais suaves",
             PrefsHelper.KEY_TRUE_COLOR, true
         ))
+
+        items.add(listItem(
+            "Antialiasing (MSAA / SSAA)",
+            PrefsHelper.MSAA_MODE_LABELS,
+            prefs.getInt(PrefsHelper.KEY_MSAA_MODE, 0)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_MSAA_MODE, it).apply() })
+
+        items.add(listItem(
+            "Downsampling (SSAA / Adaptativo)",
+            PrefsHelper.DOWNSAMPLE_MODE_LABELS,
+            prefs.getInt(PrefsHelper.KEY_DOWNSAMPLE_MODE, 0)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_DOWNSAMPLE_MODE, it).apply() })
     }
 
     private fun buildTextureItems(items: MutableList<XmbItem>) {
@@ -624,6 +811,210 @@ class SettingsActivity : Activity() {
         ) {
             startActivity(Intent(this, ControllerEditorActivity::class.java))
         })
+
+        items.add(actionItem(
+            "Mapear Controle Físico",
+            "Personalize os botões e gatilhos de gamepads Bluetooth/USB",
+            "PAD", Xmb.PS1_CROSS
+        ) {
+            showPhysicalMappingDialog()
+        })
+
+        items.add(actionItem(
+            "Configurar Hotkeys (Atalhos)",
+            "Defina botões ou combinações para Fast Forward, Save State, Menu, etc.",
+            "KEY", Xmb.PS1_SQUARE
+        ) {
+            showHotkeysDialog()
+        })
+
+        val dzPct = InputMapping.getDeadzonePercent(this)
+        val dzValues = intArrayOf(5, 10, 15, 20, 25, 30, 35)
+        val dzLabels = dzValues.map { "$it%" }.toTypedArray()
+        items.add(listItem(
+            "Deadzone do Analógico Físico",
+            dzLabels,
+            dzValues.indexOf(dzPct).let { if (it >= 0) it else 2 }
+        ) { idx ->
+            InputMapping.setDeadzonePercent(this, dzValues[idx])
+        })
+
+        items.add(actionItem(
+            "Restaurar Controles Físicos",
+            "Voltar mapeamentos de gamepad e hotkeys para o padrão",
+            "RESET", Xmb.PS1_CIRCLE
+        ) {
+            XmbDialog.show(
+                activity = this,
+                title = "Restaurar Controles Físicos",
+                iconAsset = Xmb.ICON_CONTROLLERS,
+                message = "Restaurar todos os botões de gamepad, hotkeys e deadzone para o padrão?",
+                primaryLabel = "Restaurar",
+                onPrimary = {
+                    InputMapping.resetDefaults(this)
+                    rebuildItems()
+                    Toast.makeText(this, "Controles físicos restaurados", Toast.LENGTH_SHORT).show()
+                },
+                secondaryLabel = "Cancelar"
+            )
+        })
+    }
+
+    private fun showPhysicalMappingDialog() {
+        val labels = InputMapping.PS1_BUTTONS.map { info ->
+            val code = InputMapping.getButtonCode(this, info.button)
+            "${info.label}  [${InputMapping.formatCode(code)}]"
+        }.toTypedArray()
+
+        XmbDialog.showItems(
+            activity = this,
+            title = "Mapear Controle Físico",
+            iconAsset = Xmb.ICON_CONTROLLERS,
+            items = labels,
+            cancelLabel = "Fechar"
+        ) { which ->
+            val info = InputMapping.PS1_BUTTONS[which]
+            showButtonCaptureDialog(info)
+        }
+    }
+
+    private fun showButtonCaptureDialog(info: InputMapping.Ps1ButtonInfo) {
+        val current = InputMapping.getButtonCode(this, info.button)
+        val captureView = TextView(this).apply {
+            text = "Atual: ${InputMapping.formatCode(current)}\n\nPressione um botão ou gatilho no controle..."
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(16), dp(12), dp(16))
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        val dialog = XmbDialog.show(
+            activity = this,
+            title = "Mapear ${info.label}",
+            iconAsset = Xmb.ICON_CONTROLLERS,
+            customContent = captureView,
+            primaryLabel = "Limpar",
+            onPrimary = {
+                InputMapping.setButtonCode(this, info.button, 0)
+                showPhysicalMappingDialog()
+            },
+            secondaryLabel = "Cancelar",
+            onSecondary = { showPhysicalMappingDialog() }
+        )
+
+        captureView.requestFocus()
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && isGamepadKey(keyCode, event)) {
+                InputMapping.setButtonCode(this, info.button, keyCode)
+                dialog.dismiss()
+                showPhysicalMappingDialog()
+                return@setOnKeyListener true
+            }
+            false
+        }
+        captureView.setOnGenericMotionListener { _, event ->
+            if ((event.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK ||
+                event.action != MotionEvent.ACTION_MOVE
+            ) return@setOnGenericMotionListener false
+
+            val axes = intArrayOf(
+                MotionEvent.AXIS_LTRIGGER,
+                MotionEvent.AXIS_RTRIGGER,
+                MotionEvent.AXIS_BRAKE,
+                MotionEvent.AXIS_GAS
+            )
+            for (axis in axes) {
+                if (event.getAxisValue(axis) > 0.6f) {
+                    InputMapping.setButtonCode(this, info.button, -axis)
+                    dialog.dismiss()
+                    showPhysicalMappingDialog()
+                    return@setOnGenericMotionListener true
+                }
+            }
+            false
+        }
+    }
+
+    private fun showHotkeysDialog() {
+        val actions = InputMapping.HotkeyAction.entries
+        val labels = actions.map { action ->
+            val binding = InputMapping.getHotkey(this, action)
+            "${action.label}  [${InputMapping.formatHotkey(binding)}]"
+        }.toTypedArray()
+
+        XmbDialog.showItems(
+            activity = this,
+            title = "Hotkeys (Atalhos)",
+            iconAsset = Xmb.ICON_CONTROLLERS,
+            items = labels,
+            cancelLabel = "Fechar"
+        ) { which ->
+            showHotkeyCaptureDialog(actions[which])
+        }
+    }
+
+    private fun showHotkeyCaptureDialog(action: InputMapping.HotkeyAction) {
+        val current = InputMapping.getHotkey(this, action)
+        val captureView = TextView(this).apply {
+            text = "${action.description}\n\nAtual: ${InputMapping.formatHotkey(current)}\n\n" +
+                "Pressione 1 botão ou segure um botão + 2º botão para combinação."
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(16), dp(12), dp(16))
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        val dialog = XmbDialog.show(
+            activity = this,
+            title = action.label,
+            iconAsset = Xmb.ICON_CONTROLLERS,
+            customContent = captureView,
+            primaryLabel = "Limpar",
+            onPrimary = {
+                InputMapping.setHotkey(this, action, InputMapping.HotkeyBinding())
+                showHotkeysDialog()
+            },
+            secondaryLabel = "Cancelar",
+            onSecondary = { showHotkeysDialog() }
+        )
+
+        var firstKey = 0
+        captureView.requestFocus()
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
+            if (!isGamepadKey(keyCode, event)) return@setOnKeyListener false
+
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (firstKey == 0) {
+                    firstKey = keyCode
+                    captureView.text = "Segurando: ${InputMapping.formatCode(firstKey)}\n\nSolte para usar só ele, ou pressione outro botão para combo..."
+                } else if (keyCode != firstKey) {
+                    InputMapping.setHotkey(this, action, InputMapping.HotkeyBinding(firstKey, keyCode))
+                    dialog.dismiss()
+                    showHotkeysDialog()
+                }
+                return@setOnKeyListener true
+            } else if (event.action == KeyEvent.ACTION_UP && keyCode == firstKey) {
+                InputMapping.setHotkey(this, action, InputMapping.HotkeyBinding(0, firstKey))
+                dialog.dismiss()
+                showHotkeysDialog()
+                return@setOnKeyListener true
+            }
+            false
+        }
+    }
+
+    private fun isGamepadKey(keyCode: Int, event: KeyEvent): Boolean {
+        val src = event.source
+        return KeyEvent.isGamepadButton(keyCode) ||
+            (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
     }
 
     private fun showVolumeDialog() {

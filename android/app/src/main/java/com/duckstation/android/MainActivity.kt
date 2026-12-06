@@ -114,6 +114,14 @@ class MainActivity : Activity() {
                 XmbSound.select(this@MainActivity)
                 categoryItems.getOrNull(currentCategory)?.getOrNull(index)?.action?.invoke()
             }
+            onItemLongClick = { index ->
+                if (currentCategory == CATEGORY_GAMES) {
+                    allGames.getOrNull(index)?.let { game ->
+                        XmbSound.select(this@MainActivity)
+                        showGameOptionsDialog(game)
+                    }
+                }
+            }
             onSelectionChanged = { index ->
                 XmbSound.scroll(this@MainActivity)
                 categorySelection[currentCategory] = index
@@ -868,6 +876,28 @@ class MainActivity : Activity() {
             putExtra(EmulationActivity.EXTRA_BOOT_BIOS, true)
         }
         startActivity(intent)
+    }
+
+    private fun showGameOptionsDialog(game: GameEntry) {
+        val options = mutableListOf("Iniciar Jogo", "Configurações do Jogo")
+        if (game.numAchievements > 0)
+            options.add("Conquistas (${game.unlockedAchievements}/${game.numAchievements})")
+        XmbDialog.showItems(
+            activity = this,
+            title = game.title,
+            iconAsset = Xmb.ICON_GAME,
+            items = options.toTypedArray(),
+            cancelLabel = "Fechar"
+        ) { which ->
+            when (which) {
+                0 -> launchGame(game.path)
+                1 -> startActivity(Intent(this, SettingsActivity::class.java).apply {
+                    putExtra(SettingsActivity.EXTRA_GAME_SERIAL, game.serial)
+                    putExtra(SettingsActivity.EXTRA_GAME_TITLE, game.title)
+                })
+                2 -> showGameAchievementsDialog(game)
+            }
+        }
     }
 
     private fun launchGame(path: String) {

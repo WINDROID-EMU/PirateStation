@@ -169,6 +169,8 @@ struct State
   bool true_color = true;
   bool show_fps = false;
   bool show_speed = false;
+  int msaa_mode = 0;
+  int downsample_mode = 0;
   int audio_volume = 100;
   bool audio_muted = false;
   bool fast_boot = false;
@@ -274,6 +276,15 @@ void ApplyDefaultSettings()
   si->SetBoolValue(Settings::GPU_SECTION_NAME, "PGXPEnable", s_state.pgxp);
   si->SetBoolValue(Settings::GPU_SECTION_NAME, "WidescreenHack", s_state.widescreen_hack);
   si->SetBoolValue(Settings::GPU_SECTION_NAME, "TrueColor", s_state.true_color);
+
+  static constexpr int MSAA_SAMPLES[] = {1, 2, 4, 8, 2, 4, 8};
+  static constexpr bool MSAA_SSAA[] = {false, false, false, false, true, true, true};
+  static constexpr const char* DOWNSAMPLE_MODES[] = {"Disabled", "Box", "Adaptive"};
+  const int msaa_idx = std::clamp(s_state.msaa_mode, 0, 6);
+  const int ds_idx = std::clamp(s_state.downsample_mode, 0, 2);
+  si->SetIntValue(Settings::GPU_SECTION_NAME, "Multisamples", MSAA_SAMPLES[msaa_idx]);
+  si->SetBoolValue(Settings::GPU_SECTION_NAME, "PerSampleShading", MSAA_SSAA[msaa_idx]);
+  si->SetStringValue(Settings::GPU_SECTION_NAME, "DownsampleMode", DOWNSAMPLE_MODES[ds_idx]);
 
   static constexpr const char* ASPECT_RATIOS[] = {"Auto (Game Native)", "4:3", "16:9", "Stretch To Fill"};
   const int ar_idx = std::clamp(s_state.aspect_ratio_index, 0, 3);
@@ -640,7 +651,8 @@ void ToggleFullscreenPauseMenu()
 }
 
 void ApplyGraphicsSettings(int resolution_scale, int texture_filter_index, bool pgxp, bool widescreen_hack,
-                           int aspect_ratio_index, bool true_color, bool show_fps, bool show_speed)
+                           int aspect_ratio_index, bool true_color, bool show_fps, bool show_speed,
+                           int msaa_mode, int downsample_mode)
 {
   s_state.resolution_scale = resolution_scale;
   s_state.texture_filter_index = texture_filter_index;
@@ -650,12 +662,17 @@ void ApplyGraphicsSettings(int resolution_scale, int texture_filter_index, bool 
   s_state.true_color = true_color;
   s_state.show_fps = show_fps;
   s_state.show_speed = show_speed;
+  s_state.msaa_mode = std::clamp(msaa_mode, 0, 6);
+  s_state.downsample_mode = std::clamp(downsample_mode, 0, 2);
 
   if (!s_state.initialized.load(std::memory_order_acquire))
     return;
 
   static constexpr const char* TEXTURE_FILTERS[] = {"Nearest", "Bilinear", "SharpBilinear", "xBR"};
   static constexpr const char* ASPECT_RATIOS[] = {"Auto (Game Native)", "4:3", "16:9", "Stretch To Fill"};
+  static constexpr int MSAA_SAMPLES[] = {1, 2, 4, 8, 2, 4, 8};
+  static constexpr bool MSAA_SSAA[] = {false, false, false, false, true, true, true};
+  static constexpr const char* DOWNSAMPLE_MODES[] = {"Disabled", "Box", "Adaptive"};
   const int tf_idx = std::clamp(texture_filter_index, 0, 3);
   const int ar_idx = std::clamp(aspect_ratio_index, 0, 3);
 
@@ -664,6 +681,10 @@ void ApplyGraphicsSettings(int resolution_scale, int texture_filter_index, bool 
   Core::SetBaseBoolSettingValue(Settings::GPU_SECTION_NAME, "PGXPEnable", pgxp);
   Core::SetBaseBoolSettingValue(Settings::GPU_SECTION_NAME, "WidescreenHack", widescreen_hack);
   Core::SetBaseBoolSettingValue(Settings::GPU_SECTION_NAME, "TrueColor", true_color);
+  Core::SetBaseIntSettingValue(Settings::GPU_SECTION_NAME, "Multisamples", MSAA_SAMPLES[s_state.msaa_mode]);
+  Core::SetBaseBoolSettingValue(Settings::GPU_SECTION_NAME, "PerSampleShading", MSAA_SSAA[s_state.msaa_mode]);
+  Core::SetBaseStringSettingValue(Settings::GPU_SECTION_NAME, "DownsampleMode",
+                                  DOWNSAMPLE_MODES[s_state.downsample_mode]);
   Core::SetBaseStringSettingValue(Settings::DISPLAY_SECTION_NAME, "AspectRatio", ASPECT_RATIOS[ar_idx]);
   Core::SetBaseBoolSettingValue(Settings::DISPLAY_SECTION_NAME, "ShowFPS", show_fps);
   Core::SetBaseBoolSettingValue(Settings::DISPLAY_SECTION_NAME, "ShowSpeed", show_speed);
@@ -1400,6 +1421,203 @@ std::vector<std::string> PollAchievementNotifications()
   std::vector<std::string> notifications;
   notifications.swap(s_state.achievement_notifications);
   return notifications;
+}
+
+std::vector<std::string> GetRunningGameInfo()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire) || !System::IsValid() || System::GetGameSerial().empty())
+    return {};
+
+  return {System::GetGameSerial(), System::GetGameTitle()};
+}
+
+std::vector<std::string> GetGameSettings(const std::string& serial)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire) || serial.empty())
+    return {};
+
+  static const struct
+  {
+    const char* section;
+    const char* key;
+  } TRACKED_KEYS[] = {
+    {Settings::GPU_SECTION_NAME, "Renderer"},
+    {Settings::GPU_SECTION_NAME, "ResolutionScale"},
+    {Settings::GPU_SECTION_NAME, "TextureFilter"},
+    {Settings::GPU_SECTION_NAME, "PGXPEnable"},
+    {Settings::GPU_SECTION_NAME, "WidescreenHack"},
+    {Settings::GPU_SECTION_NAME, "TrueColor"},
+    {Settings::GPU_SECTION_NAME, "Multisamples"},
+    {Settings::GPU_SECTION_NAME, "PerSampleShading"},
+    {Settings::GPU_SECTION_NAME, "DownsampleMode"},
+    {Settings::DISPLAY_SECTION_NAME, "AspectRatio"},
+    {Settings::CONSOLE_SECTION_NAME, "Region"},
+    {Settings::CPU_SECTION_NAME, "ExecutionMode"},
+    {Settings::BIOS_SECTION_NAME, "PatchFastBoot"},
+    {Settings::MEMORY_CARDS_SECTION_NAME, "Card1Type"},
+    {Settings::MEMORY_CARDS_SECTION_NAME, "Card2Type"},
+    {"Controller1", "Type"},
+  };
+
+  std::vector<std::string> result;
+  auto collect_from = [&](const SettingsInterface* sif) {
+    if (!sif)
+      return;
+    for (const auto& entry : TRACKED_KEYS)
+    {
+      if (sif->ContainsValue(entry.section, entry.key))
+        result.push_back(fmt::format("{}\t{}\t{}", entry.section, entry.key, sif->GetStringValue(entry.section, entry.key)));
+    }
+  };
+
+  auto lock = Core::GetSettingsLock();
+  if (System::IsValid() && System::GetGameSerial() == serial)
+  {
+    if (const SettingsInterface* sif = Core::GetGameSettingsLayer())
+    {
+      collect_from(sif);
+      return result;
+    }
+  }
+
+  const std::string path = System::GetGameSettingsPath(serial, false);
+  if (FileSystem::FileExists(path.c_str()))
+  {
+    INISettingsInterface ini(path);
+    if (ini.Load())
+      collect_from(&ini);
+  }
+  return result;
+}
+
+bool SetGameSetting(const std::string& serial, const std::string& section, const std::string& key,
+                    const std::string& value)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire) || serial.empty() || section.empty() || key.empty())
+    return false;
+
+  std::string path_to_reload;
+  bool reload_active = false;
+  bool ok = false;
+
+  {
+    auto lock = Core::GetSettingsLock();
+    if (System::IsValid() && System::GetGameSerial() == serial)
+    {
+      if (SettingsInterface* game_si = Core::GetGameSettingsLayer())
+      {
+        if (value.empty())
+          game_si->DeleteValue(section.c_str(), key.c_str());
+        else
+          game_si->SetStringValue(section.c_str(), key.c_str(), value.c_str());
+
+        Error error;
+        ok = static_cast<INISettingsInterface*>(game_si)->Save(&error, Settings::GetSectionSaveOrder());
+        reload_active = true;
+      }
+      else
+      {
+        const std::string path = System::GetGameSettingsPath(serial, false);
+        INISettingsInterface ini(path);
+        ini.Load();
+        if (value.empty())
+          ini.DeleteValue(section.c_str(), key.c_str());
+        else
+          ini.SetStringValue(section.c_str(), key.c_str(), value.c_str());
+        Error error;
+        ok = ini.Save(&error, Settings::GetSectionSaveOrder());
+        if (ok)
+          path_to_reload = path;
+      }
+    }
+    else
+    {
+      const std::string path = System::GetGameSettingsPath(serial, false);
+      INISettingsInterface ini(path);
+      ini.Load();
+      if (value.empty())
+        ini.DeleteValue(section.c_str(), key.c_str());
+      else
+        ini.SetStringValue(section.c_str(), key.c_str(), value.c_str());
+      Error error;
+      ok = ini.Save(&error, Settings::GetSectionSaveOrder());
+    }
+  }
+
+  if (!path_to_reload.empty() || reload_active)
+  {
+    Host::RunOnCoreThread([path_to_reload = std::move(path_to_reload)]() {
+      if (!System::IsValid())
+        return;
+      if (!path_to_reload.empty())
+        System::ReloadSettingsForPath(path_to_reload);
+      else
+        System::ApplySettings(true);
+    });
+  }
+
+  return ok;
+}
+
+bool ClearGameSettings(const std::string& serial)
+{
+  if (!s_state.initialized.load(std::memory_order_acquire) || serial.empty())
+    return false;
+
+  static const char* const SECTIONS[] = {
+    Settings::GPU_SECTION_NAME,          Settings::DISPLAY_SECTION_NAME,
+    Settings::CONSOLE_SECTION_NAME,      Settings::CPU_SECTION_NAME,
+    Settings::BIOS_SECTION_NAME,         Settings::MEMORY_CARDS_SECTION_NAME,
+    "Controller1",
+  };
+
+  bool reload_active = false;
+  bool ok = false;
+
+  {
+    auto lock = Core::GetSettingsLock();
+    auto clear_sections = [&](SettingsInterface* sif) {
+      for (const char* sec : SECTIONS)
+        sif->ClearSection(sec);
+    };
+
+    if (System::IsValid() && System::GetGameSerial() == serial)
+    {
+      if (SettingsInterface* game_si = Core::GetGameSettingsLayer())
+      {
+        clear_sections(game_si);
+        Error error;
+        ok = static_cast<INISettingsInterface*>(game_si)->Save(&error, Settings::GetSectionSaveOrder());
+        reload_active = true;
+      }
+      else
+      {
+        ok = true;
+      }
+    }
+    else
+    {
+      const std::string path = System::GetGameSettingsPath(serial, false);
+      if (!FileSystem::FileExists(path.c_str()))
+        return true;
+
+      INISettingsInterface ini(path);
+      ini.Load();
+      clear_sections(&ini);
+      Error error;
+      ok = ini.Save(&error, Settings::GetSectionSaveOrder());
+    }
+  }
+
+  if (reload_active)
+  {
+    Host::RunOnCoreThread([]() {
+      if (System::IsValid())
+        System::ApplySettings(true);
+    });
+  }
+
+  return ok;
 }
 
 } // namespace AndroidHost

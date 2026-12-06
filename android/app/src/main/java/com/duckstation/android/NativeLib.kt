@@ -68,7 +68,9 @@ object NativeLib {
         aspectRatioIndex: Int,
         trueColor: Boolean,
         showFps: Boolean,
-        showSpeed: Boolean
+        showSpeed: Boolean,
+        msaaMode: Int,
+        downsampleMode: Int
     )
     external fun nativeApplyAudioSettings(volume: Int, muted: Boolean)
     external fun nativeApplySystemSettings(fastBoot: Boolean, analogController: Boolean)
@@ -113,4 +115,9 @@ object NativeLib {
     external fun nativeRefreshAchievementsProgress(): Boolean
     external fun nativeGetGameAchievements(gameId: Int, gameHash: String): Array<String>
     external fun nativePollAchievementNotifications(): Array<String>
+
+    external fun nativeGetRunningGameInfo(): Array<String>
+    external fun nativeGetGameSettings(serial: String): Array<String>
+    external fun nativeSetGameSetting(serial: String, section: String, key: String, value: String): Boolean
+    external fun nativeClearGameSettings(serial: String): Boolean
 }

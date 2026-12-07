@@ -42,8 +42,10 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         const val EXTRA_GAME_PATH = "game_path"
         const val EXTRA_BOOT_BIOS = "boot_bios"
         private const val AXIS_DEADZONE = 0.15f
+        private var activeInstanceId: Int = 0
     }
 
+    private var instanceId: Int = 0
     private lateinit var surfaceView: SurfaceView
     private lateinit var controllerOverlay: Ps1OverlayLayout
     private var controls: List<ControlSpec> = emptyList()
@@ -117,6 +119,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        instanceId = ++activeInstanceId
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -209,7 +212,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onPause() {
         super.onPause()
-        if (booted) {
+        if (booted && instanceId == activeInstanceId) {
             NativeLib.nativePause(true)
         }
     }
@@ -219,8 +222,10 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         inputManager?.unregisterInputDeviceListener(inputDeviceListener)
         stopAchievementPolling()
         notificationHandler.removeCallbacksAndMessages(null)
-        NativeLib.nativeSetSurface(null, 0, 0)
-        NativeLib.nativeShutdown()
+        if (instanceId == activeInstanceId) {
+            NativeLib.nativeSetSurface(null, 0, 0)
+            NativeLib.nativeShutdown()
+        }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -244,7 +249,9 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        NativeLib.nativeSetSurface(null, 0, 0)
+        if (instanceId == activeInstanceId) {
+            NativeLib.nativeSetSurface(null, 0, 0)
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

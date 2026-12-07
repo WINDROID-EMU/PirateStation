@@ -436,21 +436,25 @@ void SetSurface(ANativeWindow* window, int width, int height)
   {
     // Destroy the swap chain before surfaceDestroyed() returns so the GPU thread does not
     // continue presenting to a destroyed ANativeWindow.
-    std::mutex done_mutex;
-    std::condition_variable done_cv;
-    bool done = false;
-    Host::RunOnCoreThread([&]() {
+    struct SyncState
+    {
+      std::mutex mutex;
+      std::condition_variable cv;
+      bool done = false;
+    };
+    auto sync = std::make_shared<SyncState>();
+    Host::RunOnCoreThread([sync]() {
       if (System::IsValid() && VideoThread::HasGPUBackend())
       {
         VideoThread::RecreateRenderWindow();
         VideoThread::RunOnThreadAndSync([]() {});
       }
-      std::lock_guard lk(done_mutex);
-      done = true;
-      done_cv.notify_one();
+      std::lock_guard lk(sync->mutex);
+      sync->done = true;
+      sync->cv.notify_one();
     });
-    std::unique_lock lk(done_mutex);
-    done_cv.wait_for(lk, std::chrono::seconds(2), [&]() { return done; });
+    std::unique_lock lk(sync->mutex);
+    sync->cv.wait_for(lk, std::chrono::seconds(2), [&sync]() { return sync->done; });
   }
   else if (window_changed)
   {

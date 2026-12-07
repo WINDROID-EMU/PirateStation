@@ -234,6 +234,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             } else {
                 false
             }
+        } else if (!paused) {
+            NativeLib.nativePause(false)
         }
     }
 

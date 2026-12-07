@@ -175,6 +175,7 @@ struct State
   bool audio_muted = false;
   bool fast_boot = false;
   bool analog_controller = true;
+  int bios_mode = 0;
   int console_region = 0;
   int cpu_mode = 2;
   int memcard1_type = 2;
@@ -313,6 +314,8 @@ void ApplyDefaultSettings()
   si->SetStringValue(Settings::CONTROLLER_PORTS_SECTION_NAME, "MultitapMode",
                      Settings::GetMultitapModeName(MultitapMode::Disabled));
   si->SetBoolValue(Settings::BIOS_SECTION_NAME, "PatchFastBoot", s_state.fast_boot);
+  si->SetStringValue(Settings::BIOS_SECTION_NAME, "Mode",
+                     s_state.bios_mode == 1 ? "External" : (s_state.bios_mode == 2 ? "HLE" : "Auto"));
 
   si->SetBoolValue(Settings::TEXTURE_REPLACEMENTS_SECTION_NAME, "EnableTextureReplacements",
                    s_state.enable_texture_replacements);
@@ -755,16 +758,32 @@ void ApplyAudioSettings(int volume, bool muted)
   });
 }
 
-void ApplySystemSettings(bool fast_boot, bool analog_controller)
+static const char* GetBiosModeString(int bios_mode)
+{
+  switch (bios_mode)
+  {
+    case 1:
+      return "External";
+    case 2:
+      return "HLE";
+    case 0:
+    default:
+      return "Auto";
+  }
+}
+
+void ApplySystemSettings(bool fast_boot, bool analog_controller, int bios_mode)
 {
   s_state.fast_boot = fast_boot;
   s_state.analog_controller = analog_controller;
+  s_state.bios_mode = bios_mode;
 
   if (!s_state.initialized.load(std::memory_order_acquire))
     return;
 
   const ControllerType ctrl_type = analog_controller ? ControllerType::AnalogController : ControllerType::DigitalController;
   Core::SetBaseBoolSettingValue(Settings::BIOS_SECTION_NAME, "PatchFastBoot", fast_boot);
+  Core::SetBaseStringSettingValue(Settings::BIOS_SECTION_NAME, "Mode", GetBiosModeString(bios_mode));
   Core::SetBaseStringSettingValue(Controller::GetSettingsSection(0).c_str(), "Type",
                                   Controller::GetControllerInfo(ctrl_type).name);
   Host::CommitBaseSettingChanges();

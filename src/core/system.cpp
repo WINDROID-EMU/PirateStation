@@ -4,6 +4,7 @@
 #include "system.h"
 #include "achievements.h"
 #include "bios.h"
+#include "bios_hle.h"
 #include "bus.h"
 #include "cdrom.h"
 #include "cheats.h"
@@ -3045,6 +3046,7 @@ void System::DoMemoryState(StateWrapper& sw, MemorySaveState& mss, bool update_d
 
   SAVE_COMPONENT("CPU", CPU::DoState(sw));
   CPU::PGXP::DoState(sw);
+  BIOS::HLE::DoState(sw);
 
   if (sw.IsReading())
     CPU::CodeCache::InvalidateAllRAMBlocks();

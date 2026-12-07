@@ -548,6 +548,12 @@ class SettingsActivity : Activity() {
 
     private fun buildBiosItems(items: MutableList<XmbItem>) {
         val prefs = PrefsHelper.prefs(this)
+        items.add(listItem(
+            "Modo de BIOS",
+            PrefsHelper.BIOS_MODE_LABELS,
+            prefs.getInt(PrefsHelper.KEY_BIOS_MODE, 0)
+        ) { prefs.edit().putInt(PrefsHelper.KEY_BIOS_MODE, it).apply() })
+
         val installed = prefs.getString(PrefsHelper.KEY_BIOS_NAME, null)
         items.add(actionItem(
             "Selecionar Arquivo BIOS",

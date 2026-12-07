@@ -14,7 +14,14 @@ add_library(core
   analog_joystick.h
   bios.cpp
   bios.h
+  bios_hle.cpp
+  bios_hle.h
   bios_types.h
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxbios.cpp
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxbios_debug.cpp
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxbios_event.cpp
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxhle-emu-ifc.cpp
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxhle-yieldcall.cpp
   bus.cpp
   bus.h
   cdrom.cpp
@@ -167,6 +174,23 @@ set(RECOMPILER_SRCS
 
 target_precompile_headers(core PRIVATE "pch.h")
 target_include_directories(core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+set(PSXHLEBIOS_SRCS
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxbios.cpp
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxbios_debug.cpp
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxbios_event.cpp
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxhle-emu-ifc.cpp
+  ${CMAKE_SOURCE_DIR}/dep/psxhlebios/src/psxhle-yieldcall.cpp
+)
+set_source_files_properties(${PSXHLEBIOS_SRCS} PROPERTIES
+  SKIP_PRECOMPILE_HEADERS TRUE
+  COMPILE_DEFINITIONS "HLE_DUCKSTATION_IFC=1"
+  INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/dep/psxhlebios/src;${CMAKE_SOURCE_DIR}/dep/psxhlebios/duckstation_shim;${CMAKE_SOURCE_DIR}/src"
+  COMPILE_OPTIONS "-include;fi-platform-defines.h;-include;fi-printf-redirect.h;-Wno-unused-function;-Wno-sign-compare;-Wno-unused-variable;-Wno-unused-but-set-variable;-Wno-missing-field-initializers"
+)
+set_source_files_properties(bios_hle.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/dep/psxhlebios/src;${CMAKE_SOURCE_DIR}/dep/psxhlebios/duckstation_shim;${CMAKE_SOURCE_DIR}/src"
+)
 target_link_libraries(core PUBLIC Threads::Threads common util scmversion)
 target_link_libraries(core PRIVATE xxhash imgui rapidyaml rcheevos cpuinfo::cpuinfo ZLIB::ZLIB zstd::libzstd_shared speex_resampler_headers)
 if(ANDROID)

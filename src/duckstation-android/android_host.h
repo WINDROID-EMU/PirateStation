@@ -75,7 +75,7 @@ void ApplyGraphicsSettings(int resolution_scale, int texture_filter_index, bool 
 void ApplyAudioSettings(int volume, bool muted);
 
 /// Applies system settings (fast boot, analog vs digital controller).
-void ApplySystemSettings(bool fast_boot, bool analog_controller);
+void ApplySystemSettings(bool fast_boot, bool analog_controller, int bios_mode);
 
 /// Boots directly into the PS1 BIOS without a disc.
 bool BootBIOS();

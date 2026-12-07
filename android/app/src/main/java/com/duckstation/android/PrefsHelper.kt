@@ -13,6 +13,7 @@ object PrefsHelper {
     const val KEY_COVER_URLS = "cover_urls"
     const val KEY_COVER_URLS_SERIAL = "cover_urls_serial"
     const val KEY_BIOS_NAME = "bios_name"
+    const val KEY_BIOS_MODE = "bios_mode"
     const val KEY_RENDERER = "renderer"
     const val KEY_AUDIO_BACKEND = "audio_backend"
     const val KEY_AUDIO_VOLUME = "audio_volume"
@@ -67,6 +68,7 @@ object PrefsHelper {
     val DOWNSAMPLE_MODE_LABELS = arrayOf("Desativado", "Box (SSAA)", "Adaptativo")
     val RENDERER_LABELS = arrayOf("OpenGL ES 3", "Vulkan", "Software")
     val AUDIO_BACKEND_LABELS = arrayOf("AAudio (Cubeb)", "SDL", "Null (Mute)")
+    val BIOS_MODE_LABELS = arrayOf("Automático (BIOS / HLE)", "BIOS Externa (.bin)", "HLE Integrado (sem BIOS)")
     val CONSOLE_REGION_LABELS = arrayOf("Auto-Detect", "NTSC-J (Japan)", "NTSC-U/C (North America)", "PAL (Europe)")
     val CPU_MODE_LABELS = arrayOf("Interpreter", "Cached Interpreter", "Recompiler")
     val MEMCARD_TYPE_LABELS = arrayOf(
@@ -144,6 +146,7 @@ object PrefsHelper {
         val msaaMode = p.getInt(KEY_MSAA_MODE, 0)
         val downsampleMode = p.getInt(KEY_DOWNSAMPLE_MODE, 0)
         val fastBoot = p.getBoolean(KEY_FAST_BOOT, false)
+        val biosMode = p.getInt(KEY_BIOS_MODE, 0)
         val showFps = p.getBoolean(KEY_SHOW_FPS, false)
         val analogController = p.getBoolean(KEY_ANALOG_CONTROLLER, true)
         val consoleRegion = p.getInt(KEY_CONSOLE_REGION, 0)
@@ -183,7 +186,7 @@ object PrefsHelper {
             msaaMode,
             downsampleMode
         )
-        NativeLib.nativeApplySystemSettings(fastBoot, analogController)
+        NativeLib.nativeApplySystemSettings(fastBoot, analogController, biosMode)
         NativeLib.nativeApplyTextureSettings(
             texReplaceEnable,
             texReplaceVram,

@@ -361,9 +361,11 @@ JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyAudioSe
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplySystemSettings(JNIEnv* /*env*/,
                                                                                         jobject /*thiz*/,
                                                                                         jboolean fast_boot,
-                                                                                        jboolean analog_controller)
+                                                                                        jboolean analog_controller,
+                                                                                        jint bios_mode)
 {
-  AndroidHost::ApplySystemSettings(fast_boot == JNI_TRUE, analog_controller == JNI_TRUE);
+  AndroidHost::ApplySystemSettings(fast_boot == JNI_TRUE, analog_controller == JNI_TRUE,
+                                   static_cast<int>(bios_mode));
 }
 
 JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeBootBIOS(JNIEnv* /*env*/, jobject /*thiz*/)

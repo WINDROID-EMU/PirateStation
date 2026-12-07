@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: CC-BY-NC-ND-4.0
 
 #include "cpu_core.h"
+#include "bios_hle.h"
 #include "bus.h"
 #include "cpu_code_cache_private.h"
 #include "cpu_core_private.h"
@@ -427,6 +428,13 @@ void CPU::RaiseException(Exception excode)
 
 void CPU::RaiseBreakException(u32 CAUSE_bits, u32 EPC, u32 instruction_bits)
 {
+  if (BIOS::HLE::IsActive())
+  {
+    FlushLoadDelay();
+    if (BIOS::HLE::HandleBreak(CAUSE_bits, EPC, instruction_bits, g_state.regs))
+      return;
+  }
+
   if (g_settings.pcdrv_enable)
   {
     // Load delays need to be flushed, because the break HLE might read a register which

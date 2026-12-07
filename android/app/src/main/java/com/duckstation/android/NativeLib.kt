@@ -73,7 +73,7 @@ object NativeLib {
         downsampleMode: Int
     )
     external fun nativeApplyAudioSettings(volume: Int, muted: Boolean)
-    external fun nativeApplySystemSettings(fastBoot: Boolean, analogController: Boolean)
+    external fun nativeApplySystemSettings(fastBoot: Boolean, analogController: Boolean, biosMode: Int)
     external fun nativeBootBIOS(): Boolean
     external fun nativeSetTurbo(enabled: Boolean)
     external fun nativeToggleCheatsMenu()

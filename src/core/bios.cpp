@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: CC-BY-NC-ND-4.0
 
 #include "bios.h"
+#include "bios_hle.h"
 #include "core.h"
 #include "cpu_disasm.h"
 #include "mips_encoder.h"
@@ -350,6 +351,16 @@ DiscRegion BIOS::GetPSExeDiscRegion(const PSEXEHeader& header)
 
 std::optional<BIOS::Image> BIOS::GetBIOSImage(ConsoleRegion region, bool* using_auto_select, Error* error)
 {
+  const std::string bios_mode = Core::GetStringSettingValue(Settings::BIOS_SECTION_NAME, "Mode", "Auto");
+  if (StringUtil::Strcasecmp(bios_mode.c_str(), "HLE") == 0)
+  {
+    if (using_auto_select)
+      *using_auto_select = true;
+    INFO_LOG("Using built-in HLE BIOS (selected in settings).");
+    BIOS::HLE::SetActive(true);
+    return BIOS::HLE::CreateStubImage();
+  }
+
   std::string bios_name;
   switch (region)
   {
@@ -391,7 +402,22 @@ std::optional<BIOS::Image> BIOS::GetBIOSImage(ConsoleRegion region, bool* using_
                 Settings::GetConsoleRegionName(region));
   }
 
-  return image;
+  if (image.has_value())
+  {
+    BIOS::HLE::SetActive(false);
+    return image;
+  }
+
+  if (StringUtil::Strcasecmp(bios_mode.c_str(), "External") == 0)
+  {
+    BIOS::HLE::SetActive(false);
+    return std::nullopt;
+  }
+
+  // Fallback to built-in HLE BIOS when no external BIOS is available.
+  WARNING_LOG("No external BIOS found; falling back to built-in HLE BIOS.");
+  BIOS::HLE::SetActive(true);
+  return BIOS::HLE::CreateStubImage();
 }
 
 std::optional<BIOS::Image> BIOS::FindBIOSImageInDirectory(ConsoleRegion region, const char* directory, Error* error)

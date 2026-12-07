@@ -297,6 +297,7 @@ void ApplyDefaultSettings()
   si->SetStringValue(Settings::AUDIO_SECTION_NAME, "Backend", AudioStream::GetBackendName(s_state.audio_backend));
   si->SetIntValue(Settings::AUDIO_SECTION_NAME, "OutputVolume", std::clamp(s_state.audio_volume, 0, 100));
   si->SetBoolValue(Settings::AUDIO_SECTION_NAME, "OutputMuted", s_state.audio_muted);
+  si->SetIntValue(Settings::AUDIO_SECTION_NAME, "BufferMS", 120);
 
   const ControllerType ctrl_type = s_state.analog_controller ? ControllerType::AnalogController : ControllerType::DigitalController;
   si->SetStringValue(Controller::GetSettingsSection(0).c_str(), "Type",

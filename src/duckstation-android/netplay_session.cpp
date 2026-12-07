@@ -319,6 +319,7 @@ void NetplaySession::Advance()
 
 bool NetplaySession::BeginFrame(std::uint32_t core_frame)
 {
+  bool pace_sleep = false;
   {
     std::lock_guard lock(m_mutex);
     if (!m_session)
@@ -338,25 +339,31 @@ bool NetplaySession::BeginFrame(std::uint32_t core_frame)
       {
         if (m_published_frames <= 1)
           NETPLAY_LOGI("BeginFrame admitted core_frame=%u published=%u", core_frame, m_published_frames);
+        RNetSessionStats stats{};
+        rnet_session_get_stats(m_session, &stats);
+        pace_sleep = (stats.is_running && stats.remote_lead <= 1);
         m_frame_in_flight = true;
-        return true;
+        if (!pace_sleep)
+          return true;
       }
-
-      if (rnet_session_peer_disconnected(m_session, 0) != 0)
+      else
       {
-        m_last_error = "Peer disconnected";
-        NETPLAY_LOGE("Peer disconnected at core_frame=%u", core_frame);
-        LeaveLocked();
+        if (rnet_session_peer_disconnected(m_session, 0) != 0)
+        {
+          m_last_error = "Peer disconnected";
+          NETPLAY_LOGE("Peer disconnected at core_frame=%u", core_frame);
+          LeaveLocked();
+          return false;
+        }
+
+        rnet_session_wait_recv(m_session, 2);
         return false;
       }
-
-      rnet_session_wait_recv(m_session, 2);
-      return false;
     }
   }
 
   std::this_thread::sleep_for(std::chrono::milliseconds(2));
-  return false;
+  return pace_sleep;
 }
 
 void NetplaySession::EndFrame(std::uint32_t core_frame)

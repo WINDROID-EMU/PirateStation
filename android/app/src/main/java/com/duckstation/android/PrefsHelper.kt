@@ -9,6 +9,7 @@ object PrefsHelper {
     const val PREFS_NAME = "duckstation_prefs"
 
     const val KEY_GAME_DIRS = "game_dirs"
+    const val KEY_STORE_SOURCE_URL = "store_source_url"
     const val KEY_COVER_URLS = "cover_urls"
     const val KEY_COVER_URLS_SERIAL = "cover_urls_serial"
     const val KEY_BIOS_NAME = "bios_name"
@@ -84,6 +85,36 @@ object PrefsHelper {
 
     fun setGameDirs(context: Context, dirs: Set<String>) {
         prefs(context).edit().putStringSet(KEY_GAME_DIRS, dirs.toSet()).apply()
+    }
+
+    fun getStoreSourceUrl(context: Context): String =
+        prefs(context).getString(KEY_STORE_SOURCE_URL, "") ?: ""
+
+    fun setStoreSourceUrl(context: Context, url: String) {
+        prefs(context).edit().putString(KEY_STORE_SOURCE_URL, url.trim()).apply()
+    }
+
+    /** Returns the DuckStation/Roms directory for Store CHD downloads and registers it in game_dirs. */
+    fun getStoreDownloadDir(context: Context): File {
+        val dir = if (Environment.isExternalStorageManager()) {
+            File("/storage/emulated/0/DuckStation/Roms")
+        } else {
+            File(context.filesDir, "DuckStation/Roms")
+        }
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        val dirs = getGameDirs(context)
+        if (!dirs.contains(dir.absolutePath)) {
+            dirs.add(dir.absolutePath)
+            setGameDirs(context, dirs)
+        }
+        return dir
+    }
+
+    /** Ensures DuckStation/Roms exists and is registered as a default game directory. */
+    fun ensureDefaultGameDirs(context: Context) {
+        getStoreDownloadDir(context)
     }
 
     fun getTexturesDir(context: Context): String {

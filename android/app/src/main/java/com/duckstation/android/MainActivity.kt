@@ -42,10 +42,12 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_PICK_FOLDER = 2001
         private const val REQUEST_OPEN_FILE = 2002
+        private const val REQUEST_PICK_TORRENT = 2003
         private const val CATEGORY_GAMES = 0
-        private const val CATEGORY_SYSTEM = 1
-        private const val CATEGORY_ACHIEVEMENTS = 2
-        private const val CATEGORY_SETTINGS = 3
+        private const val CATEGORY_STORE = 1
+        private const val CATEGORY_SYSTEM = 2
+        private const val CATEGORY_ACHIEVEMENTS = 3
+        private const val CATEGORY_SETTINGS = 4
 
         /** Default cover source: the psx-covers collection, one PNG per game serial. */
         private const val DEFAULT_COVER_URLS =
@@ -74,12 +76,45 @@ class MainActivity : Activity() {
     private val allGames = mutableListOf<GameEntry>()
     private var autoCoverFetchStarted = false
     private var currentCategory: Int = CATEGORY_GAMES
-    private val categorySelection = IntArray(4)
+    private val categorySelection = IntArray(5)
     private val categoryItems = mutableListOf<MutableList<XmbItem>>()
 
-    private val categoryLabels = listOf("Jogos", "Sistema", "Conquistas", "Ajustes")
+    private val storeCatalogItems = mutableListOf<StoreCatalog.StoreItem>()
+    private var storeCachedTorrentBytes: ByteArray? = null
+    private var storeFilterQuery: String = ""
+    private var storeLoading: Boolean = false
+    private var storeErrorMessage: String? = null
+    private var storeMaxDisplayCount: Int = 80
+
+    private val storeDownloadListener = object : TorrentStoreManager.Listener {
+        override fun onDownloadsUpdated() {
+            if (currentCategory == CATEGORY_STORE) {
+                rebuildItems()
+            }
+        }
+
+        override fun onDownloadCompleted(task: TorrentStoreManager.DownloadTask) {
+            Toast.makeText(
+                this@MainActivity,
+                "Download concluído: ${task.title}",
+                Toast.LENGTH_LONG
+            ).show()
+            scanGames(invalidateCache = true)
+            if (currentCategory == CATEGORY_STORE) {
+                rebuildItems()
+            }
+        }
+    }
+
+    private val categoryLabels = listOf("Jogos", "Store", "Sistema", "Conquistas", "Ajustes")
     // XMB menu icons from the reference theme (free floating white line art).
-    private val categoryIcons = listOf(Xmb.ICON_GAMES, Xmb.ICON_SYSTEM, Xmb.ICON_ACHIEVEMENTS, Xmb.ICON_UI)
+    private val categoryIcons = listOf(
+        Xmb.ICON_GAMES,
+        Xmb.ICON_NETWORK,
+        Xmb.ICON_SYSTEM,
+        Xmb.ICON_ACHIEVEMENTS,
+        Xmb.ICON_UI
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,8 +182,16 @@ class MainActivity : Activity() {
 
         refreshStatusLine()
         checkStoragePermission()
+        PrefsHelper.ensureDefaultGameDirs(this)
         scanGames(invalidateCache = false)
+        TorrentStoreManager.addListener(storeDownloadListener)
+        loadCachedStoreCatalog()
         UpdateChecker.checkForUpdates(this, manual = false)
+    }
+
+    override fun onDestroy() {
+        TorrentStoreManager.removeListener(storeDownloadListener)
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -160,6 +203,7 @@ class MainActivity : Activity() {
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
         refreshStatusLine()
+        PrefsHelper.ensureDefaultGameDirs(this)
         scanGames(invalidateCache = false)
     }
 
@@ -297,6 +341,10 @@ class MainActivity : Activity() {
                         }
                     )
                 }
+            }
+
+            CATEGORY_STORE -> {
+                buildStoreCategoryItems(items)
             }
 
             CATEGORY_SYSTEM -> {
@@ -961,13 +1009,29 @@ class MainActivity : Activity() {
                 val gamesDir = File(filesDir, "games").apply { mkdirs() }
                 val dest = File(gamesDir, fileName)
                 Toast.makeText(this, "Abrindo $fileName...", Toast.LENGTH_SHORT).show()
-                Thread {
+                    Thread {
                     val ok = copyUriToFile(uri, dest)
                     runOnUiThread {
                         if (ok) {
                             launchGame(dest.absolutePath)
                         } else {
                             Toast.makeText(this, "Falha ao abrir o arquivo", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+
+            REQUEST_PICK_TORRENT -> {
+                val fileName = queryDisplayName(uri) ?: "catalog.torrent"
+                val dest = File(StoreCatalog.cacheDir(this), fileName)
+                Toast.makeText(this, "Carregando $fileName...", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val ok = copyUriToFile(uri, dest)
+                    runOnUiThread {
+                        if (ok) {
+                            loadStoreSource("file://${dest.absolutePath}")
+                        } else {
+                            Toast.makeText(this, "Falha ao ler arquivo $fileName", Toast.LENGTH_LONG).show()
                         }
                     }
                 }.start()
@@ -1051,6 +1115,566 @@ class MainActivity : Activity() {
             true
         } catch (e: Exception) {
             false
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // XMB Store (CHD via libtorrent4j / HTTP)
+    // ---------------------------------------------------------------------------------------------
+
+    private fun loadCachedStoreCatalog() {
+        Thread {
+            val cached = StoreCatalog.loadCached(this)
+            if (cached != null) {
+                runOnUiThread {
+                    storeCatalogItems.clear()
+                    storeCatalogItems.addAll(cached.items)
+                    storeCachedTorrentBytes = cached.cachedTorrentBytes
+                    storeErrorMessage = cached.errorMessage
+                    if (currentCategory == CATEGORY_STORE) {
+                        rebuildItems()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun loadStoreSource(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        storeLoading = true
+        storeErrorMessage = null
+        storeMaxDisplayCount = 80
+        if (currentCategory == CATEGORY_STORE) {
+            rebuildItems()
+        }
+        Thread {
+            val result = StoreCatalog.fetchAndCache(this, trimmed)
+            runOnUiThread {
+                storeLoading = false
+                if (result.errorMessage != null) {
+                    storeErrorMessage = result.errorMessage
+                    Toast.makeText(this, result.errorMessage, Toast.LENGTH_LONG).show()
+                } else {
+                    storeCatalogItems.clear()
+                    storeCatalogItems.addAll(result.items)
+                    storeCachedTorrentBytes = result.cachedTorrentBytes
+                    storeErrorMessage = null
+                    Toast.makeText(
+                        this,
+                        "Catálogo carregado: ${result.items.size} jogos .chd",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                if (currentCategory == CATEGORY_STORE) {
+                    rebuildItems()
+                }
+            }
+        }.start()
+    }
+
+    private fun buildStoreCategoryItems(items: MutableList<XmbItem>) {
+        val sourceUrl = PrefsHelper.getStoreSourceUrl(this)
+        if (sourceUrl.isEmpty() && storeCatalogItems.isEmpty() && !storeLoading && storeErrorMessage == null) {
+            loadStoreSource(StoreCatalog.DEFAULT_MINERVA_URL)
+        }
+
+        val allTasks = TorrentStoreManager.getAllTasks()
+        if (allTasks.isNotEmpty()) {
+            val activeTasks = allTasks.filter {
+                it.state == TorrentStoreManager.DownloadState.QUEUED ||
+                    it.state == TorrentStoreManager.DownloadState.FETCHING_METADATA ||
+                    it.state == TorrentStoreManager.DownloadState.DOWNLOADING
+            }
+            val activeCount = activeTasks.size
+            val doneCount = allTasks.count { it.state == TorrentStoreManager.DownloadState.COMPLETED }
+            val managerProgress: Float? = when {
+                activeTasks.isEmpty() -> null
+                activeTasks.any { it.state == TorrentStoreManager.DownloadState.DOWNLOADING } -> {
+                    val downloading = activeTasks.filter { it.state == TorrentStoreManager.DownloadState.DOWNLOADING }
+                    downloading.map { it.progress }.average().toFloat()
+                }
+                else -> -1f
+            }
+            val totalSpeedBytes = activeTasks.sumOf { it.downloadRateBytesPerSec }
+            val managerSubtitle = if (activeCount > 0) {
+                val pctText = if (managerProgress != null && managerProgress >= 0f) {
+                    "${(managerProgress * 100f).toInt()}% • "
+                } else ""
+                "$activeCount ativos • $pctText${formatSpeed(totalSpeedBytes)} • $doneCount concluídos"
+            } else {
+                "$doneCount concluídos • Toque para gerenciar"
+            }
+            items.add(
+                XmbItem(
+                    title = "Gerenciador de Downloads",
+                    subtitle = managerSubtitle,
+                    badge = if (activeCount > 0) "$activeCount↓" else "DL",
+                    badgeColor = if (activeCount > 0) Xmb.PS1_CROSS else Color.WHITE,
+                    iconAsset = Xmb.ICON_UPDATES,
+                    progress = managerProgress
+                ) { showStoreDownloadsDialog() }
+            )
+        }
+
+        if (storeCatalogItems.isEmpty()) {
+            if (storeLoading) {
+                items.add(
+                    XmbItem(
+                        title = "Carregando catálogo da Store...",
+                        subtitle = "Obtendo lista de jogos .chd",
+                        badge = "...",
+                        badgeColor = Xmb.ACCENT,
+                        iconAsset = Xmb.ICON_NETWORK
+                    ) {}
+                )
+            } else {
+                items.add(
+                    XmbItem(
+                        title = "Não foi possível carregar a Store",
+                        subtitle = storeErrorMessage ?: "Toque para tentar novamente",
+                        badge = "↻",
+                        badgeColor = Xmb.ACCENT,
+                        iconAsset = Xmb.ICON_UPDATES
+                    ) { loadStoreSource(sourceUrl.ifEmpty { StoreCatalog.DEFAULT_MINERVA_URL }) }
+                )
+            }
+            return
+        }
+
+        val searchSubtitle = if (storeFilterQuery.isBlank()) {
+            "Filtrar entre ${storeCatalogItems.size} jogos .chd disponíveis"
+        } else {
+            "Filtro ativo: \"$storeFilterQuery\" (toque para alterar ou limpar)"
+        }
+        items.add(
+            XmbItem(
+                title = "Buscar na Store",
+                subtitle = searchSubtitle,
+                badge = "FIND",
+                badgeColor = Xmb.PS1_SQUARE,
+                iconAsset = Xmb.ICON_SCRAPER
+            ) { showStoreSearchDialog() }
+        )
+
+        val filtered = if (storeFilterQuery.isBlank()) {
+            storeCatalogItems
+        } else {
+            val q = storeFilterQuery.trim().lowercase(Locale.US)
+            storeCatalogItems.filter {
+                it.title.lowercase(Locale.US).contains(q) ||
+                    it.fileName.lowercase(Locale.US).contains(q)
+            }
+        }
+
+        val downloadDir = PrefsHelper.getStoreDownloadDir(this)
+        val shown = filtered.take(storeMaxDisplayCount)
+
+        for (entry in shown) {
+            val key = TorrentStoreManager.taskKey(entry.sourceUrl, entry.fileIndex, entry.fileName)
+            val task = TorrentStoreManager.getTask(key)
+            val flatFile = File(downloadDir, entry.fileName)
+            val nestedFile = if (entry.filePathInTorrent.isNotEmpty()) {
+                File(downloadDir, entry.filePathInTorrent)
+            } else {
+                flatFile
+            }
+            val installedFile = when {
+                flatFile.isFile -> flatFile
+                else -> nestedFile
+            }
+            val isInstalled = installedFile.isFile &&
+                (entry.sizeBytes <= 0L || installedFile.length() >= entry.sizeBytes)
+
+            val subtitle = when (task?.state) {
+                TorrentStoreManager.DownloadState.FETCHING_METADATA ->
+                    "Conectando aos peers / obtendo metadados..."
+                TorrentStoreManager.DownloadState.DOWNLOADING -> {
+                    val pct = (task.progress * 100f).toInt()
+                    val speedKb = task.downloadRateBytesPerSec / 1024L
+                    val speedText = if (speedKb >= 1024L) {
+                        String.format(Locale.US, "%.1f MB/s", speedKb / 1024.0)
+                    } else {
+                        "$speedKb KB/s"
+                    }
+                    "Baixando $pct% • $speedText • ${task.numSeeds} seeds"
+                }
+                TorrentStoreManager.DownloadState.PAUSED ->
+                    "Pausado (${(task.progress * 100f).toInt()}%) • ${StoreCatalog.formatSize(entry.sizeBytes)}"
+                TorrentStoreManager.DownloadState.ERROR ->
+                    "Erro: ${task.errorMessage ?: "falha no download"}"
+                TorrentStoreManager.DownloadState.COMPLETED ->
+                    "Instalado • ${StoreCatalog.formatSize(entry.sizeBytes)}"
+                null, TorrentStoreManager.DownloadState.QUEUED -> {
+                    if (isInstalled) {
+                        "Instalado • ${StoreCatalog.formatSize(entry.sizeBytes)}"
+                    } else {
+                        "${entry.region} • ${StoreCatalog.formatSize(entry.sizeBytes)} • Toque para baixar"
+                    }
+                }
+            }
+
+            val badge = when {
+                task?.state == TorrentStoreManager.DownloadState.DOWNLOADING ->
+                    "${(task.progress * 100f).toInt()}%"
+                isInstalled || task?.state == TorrentStoreManager.DownloadState.COMPLETED -> "OK"
+                else -> "CHD"
+            }
+
+            val itemProgress: Float? = when (task?.state) {
+                TorrentStoreManager.DownloadState.FETCHING_METADATA,
+                TorrentStoreManager.DownloadState.QUEUED -> -1f
+                TorrentStoreManager.DownloadState.DOWNLOADING,
+                TorrentStoreManager.DownloadState.PAUSED -> task.progress
+                else -> null
+            }
+
+            val (c1, c2) = Xmb.coverColorsFor(entry.title)
+            items.add(
+                XmbItem(
+                    title = entry.title,
+                    subtitle = subtitle,
+                    badge = badge,
+                    badgeColor = if (isInstalled) Xmb.PS1_CROSS else Xmb.ACCENT,
+                    cover = Ps1CoverData(entry.title, entry.serial.ifEmpty { "CHD" }, entry.region, c1, c2),
+                    coverPath = entry.coverUrl,
+                    progress = itemProgress
+                ) { showStoreItemDialog(entry, installedFile, isInstalled) }
+            )
+        }
+
+        if (filtered.size > shown.size) {
+            val remaining = filtered.size - shown.size
+            items.add(
+                XmbItem(
+                    title = "Mostrar mais jogos ($remaining restantes)",
+                    subtitle = "Ou use Buscar na Store para filtrar pelo nome",
+                    badge = "+80",
+                    badgeColor = Color.WHITE,
+                    iconAsset = Xmb.ICON_UPDATES
+                ) {
+                    storeMaxDisplayCount += 80
+                    rebuildItems()
+                }
+            )
+        }
+    }
+
+    private fun showStoreSourceDialog() {
+        val current = PrefsHelper.getStoreSourceUrl(this).ifEmpty { StoreCatalog.DEFAULT_MINERVA_URL }
+        val input = XmbDialog.styleInput(
+            this,
+            EditText(this).apply {
+                setText(current)
+                hint = "https://.../colecao.torrent  ou  magnet:?xt=urn:btih:..."
+                setSingleLine(false)
+                maxLines = 4
+            }
+        )
+
+        XmbDialog.show(
+            activity = this,
+            title = "Fonte da Store (Torrent / Magnet / JSON)",
+            iconAsset = Xmb.ICON_NETWORK,
+            message = "Cole o link .torrent ou magnet:? (ex: do Minerva Archive) ou um catálogo JSON. " +
+                "O app baixa apenas o .chd escolhido usando libtorrent4j.",
+            customContent = input,
+            primaryLabel = "Carregar URL",
+            onPrimary = {
+                val url = input.text?.toString()?.trim().orEmpty()
+                if (url.isNotEmpty()) {
+                    loadStoreSource(url)
+                }
+            },
+            neutralLabel = "Arquivo .torrent Local",
+            onNeutral = { pickLocalTorrentFile() },
+            secondaryLabel = "Cancelar"
+        )
+    }
+
+    private fun pickLocalTorrentFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, REQUEST_PICK_TORRENT)
+    }
+
+    private fun showStoreSearchDialog() {
+        val input = XmbDialog.styleInput(
+            this,
+            EditText(this).apply {
+                setText(storeFilterQuery)
+                hint = "Ex: Crash, Resident, Metal Gear, Silent Hill..."
+                setSingleLine(true)
+            }
+        )
+
+        XmbDialog.show(
+            activity = this,
+            title = "Buscar na Store",
+            iconAsset = Xmb.ICON_SCRAPER,
+            message = "Digite parte do nome do jogo .chd:",
+            customContent = input,
+            primaryLabel = "Filtrar",
+            onPrimary = {
+                storeFilterQuery = input.text?.toString()?.trim().orEmpty()
+                storeMaxDisplayCount = 80
+                categorySelection[CATEGORY_STORE] = 0
+                rebuildItems()
+            },
+            neutralLabel = "Limpar Filtro",
+            onNeutral = {
+                storeFilterQuery = ""
+                storeMaxDisplayCount = 80
+                categorySelection[CATEGORY_STORE] = 0
+                rebuildItems()
+            },
+            secondaryLabel = "Cancelar"
+        )
+    }
+
+    private fun showStoreDownloadsDialog() {
+        val tasks = TorrentStoreManager.getAllTasks()
+        if (tasks.isEmpty()) {
+            Toast.makeText(this, "Nenhum download na fila.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val labels = tasks.map { task ->
+            val pct = (task.progress * 100f).toInt()
+            val status = when (task.state) {
+                TorrentStoreManager.DownloadState.QUEUED -> "Na fila"
+                TorrentStoreManager.DownloadState.FETCHING_METADATA -> "Metadados..."
+                TorrentStoreManager.DownloadState.DOWNLOADING -> "Baixando $pct%"
+                TorrentStoreManager.DownloadState.PAUSED -> "Pausado $pct%"
+                TorrentStoreManager.DownloadState.COMPLETED -> "Concluído"
+                TorrentStoreManager.DownloadState.ERROR -> "Erro"
+            }
+            "${task.title} — $status"
+        }.toTypedArray()
+
+        XmbDialog.showItems(
+            activity = this,
+            title = "Gerenciador de Downloads",
+            iconAsset = Xmb.ICON_UPDATES,
+            items = labels
+        ) { idx ->
+            val chosen = tasks.getOrNull(idx) ?: return@showItems
+            when (chosen.state) {
+                TorrentStoreManager.DownloadState.DOWNLOADING,
+                TorrentStoreManager.DownloadState.FETCHING_METADATA,
+                TorrentStoreManager.DownloadState.QUEUED -> {
+                    XmbDialog.show(
+                        activity = this,
+                        title = chosen.title,
+                        iconAsset = Xmb.ICON_UPDATES,
+                        message = "Progresso: ${(chosen.progress * 100f).toInt()}%\n" +
+                            "Velocidade: ${chosen.downloadRateBytesPerSec / 1024L} KB/s\n" +
+                            "Seeds: ${chosen.numSeeds}",
+                        primaryLabel = "Pausar",
+                        onPrimary = { TorrentStoreManager.pauseDownload(chosen.key) },
+                        neutralLabel = "Cancelar e Apagar",
+                        onNeutral = { TorrentStoreManager.cancelDownload(chosen.key, deletePartialFile = true) },
+                        secondaryLabel = "Fechar"
+                    )
+                }
+                TorrentStoreManager.DownloadState.PAUSED,
+                TorrentStoreManager.DownloadState.ERROR -> {
+                    XmbDialog.show(
+                        activity = this,
+                        title = chosen.title,
+                        iconAsset = Xmb.ICON_UPDATES,
+                        message = chosen.errorMessage ?: "Download pausado (${(chosen.progress * 100f).toInt()}%).",
+                        primaryLabel = "Retomar",
+                        onPrimary = { TorrentStoreManager.resumeDownload(this, chosen.key) },
+                        neutralLabel = "Cancelar e Apagar",
+                        onNeutral = { TorrentStoreManager.cancelDownload(chosen.key, deletePartialFile = true) },
+                        secondaryLabel = "Fechar"
+                    )
+                }
+                TorrentStoreManager.DownloadState.COMPLETED -> {
+                    if (chosen.destinationFile.isFile) {
+                        launchGame(chosen.destinationFile.absolutePath)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showStoreItemDialog(
+        item: StoreCatalog.StoreItem,
+        installedFile: File,
+        isInstalled: Boolean
+    ) {
+        val key = TorrentStoreManager.taskKey(item.sourceUrl, item.fileIndex, item.fileName)
+        val task = TorrentStoreManager.getTask(key)
+        val destDir = PrefsHelper.getStoreDownloadDir(this)
+
+        val details = StringBuilder().apply {
+            append("Arquivo: ${item.fileName}\n")
+            append("Tamanho: ${StoreCatalog.formatSize(item.sizeBytes)}\n")
+            append("Região: ${item.region}\n")
+            append("Destino: ${destDir.absolutePath}\n")
+            if (task != null) {
+                append("Estado: ${task.state} (${(task.progress * 100f).toInt()}%)")
+                if (!task.errorMessage.isNullOrEmpty()) {
+                    append("\nErro: ${task.errorMessage}")
+                }
+            } else if (isInstalled) {
+                append("Estado: Já instalado na biblioteca")
+            }
+        }.toString()
+
+        when {
+            isInstalled && task?.state != TorrentStoreManager.DownloadState.DOWNLOADING -> {
+                XmbDialog.show(
+                    activity = this,
+                    title = item.title,
+                    iconAsset = Xmb.ICON_GAME,
+                    message = details,
+                    primaryLabel = "Jogar Agora",
+                    onPrimary = { launchGame(installedFile.absolutePath) },
+                    secondaryLabel = "Fechar"
+                )
+            }
+            task?.state == TorrentStoreManager.DownloadState.DOWNLOADING ||
+                task?.state == TorrentStoreManager.DownloadState.FETCHING_METADATA -> {
+                val (progressBox, barView, statsView) = buildDialogProgressPanel(task)
+                val dialog = XmbDialog.show(
+                    activity = this,
+                    title = item.title,
+                    iconAsset = Xmb.ICON_UPDATES,
+                    message = details,
+                    customContent = progressBox,
+                    primaryLabel = "Pausar",
+                    onPrimary = { TorrentStoreManager.pauseDownload(key) },
+                    neutralLabel = "Cancelar",
+                    onNeutral = { TorrentStoreManager.cancelDownload(key, deletePartialFile = true) },
+                    secondaryLabel = "Fechar"
+                )
+                attachLiveProgressToDialog(dialog, key, barView, statsView)
+            }
+            task?.state == TorrentStoreManager.DownloadState.PAUSED ||
+                task?.state == TorrentStoreManager.DownloadState.ERROR -> {
+                val (progressBox, barView, statsView) = buildDialogProgressPanel(task)
+                val dialog = XmbDialog.show(
+                    activity = this,
+                    title = item.title,
+                    iconAsset = Xmb.ICON_UPDATES,
+                    message = details,
+                    customContent = progressBox,
+                    primaryLabel = "Retomar Download",
+                    onPrimary = { TorrentStoreManager.resumeDownload(this, key) },
+                    neutralLabel = "Cancelar",
+                    onNeutral = { TorrentStoreManager.cancelDownload(key, deletePartialFile = true) },
+                    secondaryLabel = "Fechar"
+                )
+                attachLiveProgressToDialog(dialog, key, barView, statsView)
+            }
+            else -> {
+                XmbDialog.show(
+                    activity = this,
+                    title = item.title,
+                    iconAsset = Xmb.ICON_NETWORK,
+                    message = details,
+                    primaryLabel = "Baixar CHD",
+                    onPrimary = {
+                        TorrentStoreManager.startDownload(
+                            context = this,
+                            title = item.title,
+                            fileName = item.fileName,
+                            filePathInTorrent = item.filePathInTorrent,
+                            fileIndex = item.fileIndex,
+                            totalBytes = item.sizeBytes,
+                            sourceUrl = item.sourceUrl,
+                            isHttpDirect = item.isHttpDirect,
+                            romDetailUrl = item.romDetailUrl,
+                            cachedTorrentBytes = storeCachedTorrentBytes
+                        )
+                        Toast.makeText(this, "Download iniciado: ${item.title}", Toast.LENGTH_SHORT).show()
+                    },
+                    secondaryLabel = "Cancelar"
+                )
+            }
+        }
+    }
+
+    private fun formatSpeed(bytesPerSec: Long): String {
+        val kb = bytesPerSec / 1024L
+        return if (kb >= 1024L) {
+            String.format(Locale.US, "%.1f MB/s", kb / 1024.0)
+        } else {
+            "$kb KB/s"
+        }
+    }
+
+    private fun buildDialogProgressPanel(
+        task: TorrentStoreManager.DownloadTask
+    ): Triple<LinearLayout, XmbProgressBar, TextView> {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val bar = XmbProgressBar(this).apply {
+            progress = if (task.state == TorrentStoreManager.DownloadState.FETCHING_METADATA) -1f else task.progress
+        }
+        val stats = TextView(this).apply {
+            textSize = 12f
+            typeface = Xmb.regular(this@MainActivity)
+            setTextColor(Xmb.TEXT_CC)
+            Xmb.shadow(this)
+            setPadding(0, dp(6), 0, 0)
+            text = formatTaskStats(task)
+        }
+        box.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, dp(12)))
+        box.addView(stats, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        return Triple(box, bar, stats)
+    }
+
+    private fun formatTaskStats(task: TorrentStoreManager.DownloadTask): String {
+        val pct = (task.progress * 100f).toInt()
+        val doneStr = StoreCatalog.formatSize(task.downloadedBytes)
+        val totalStr = StoreCatalog.formatSize(task.totalBytes)
+        return when (task.state) {
+            TorrentStoreManager.DownloadState.FETCHING_METADATA ->
+                "Obtendo metadados do torrent / conectando aos peers..."
+            TorrentStoreManager.DownloadState.DOWNLOADING ->
+                "$pct%  •  ${formatSpeed(task.downloadRateBytesPerSec)}  •  $doneStr / $totalStr  •  ${task.numSeeds} seeds"
+            TorrentStoreManager.DownloadState.PAUSED ->
+                "Pausado em $pct%  •  $doneStr / $totalStr"
+            TorrentStoreManager.DownloadState.COMPLETED ->
+                "100% Concluído  •  $totalStr"
+            TorrentStoreManager.DownloadState.ERROR ->
+                "Erro: ${task.errorMessage ?: "falha"}"
+            TorrentStoreManager.DownloadState.QUEUED ->
+                "Na fila..."
+        }
+    }
+
+    private fun attachLiveProgressToDialog(
+        dialog: android.app.Dialog,
+        key: String,
+        bar: XmbProgressBar,
+        stats: TextView
+    ) {
+        val listener = object : TorrentStoreManager.Listener {
+            override fun onDownloadsUpdated() {
+                val t = TorrentStoreManager.getTask(key) ?: return
+                bar.progress = if (t.state == TorrentStoreManager.DownloadState.FETCHING_METADATA) -1f else t.progress
+                stats.text = formatTaskStats(t)
+            }
+
+            override fun onDownloadCompleted(task: TorrentStoreManager.DownloadTask) {
+                if (task.key == key) {
+                    bar.progress = 1f
+                    stats.text = formatTaskStats(task)
+                }
+            }
+        }
+        TorrentStoreManager.addListener(listener)
+        dialog.setOnDismissListener {
+            TorrentStoreManager.removeListener(listener)
         }
     }
 

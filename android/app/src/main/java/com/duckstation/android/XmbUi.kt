@@ -725,8 +725,91 @@ class XmbItem(
     val cover: Ps1CoverData? = null,
     val coverPath: String? = null,
     val iconAsset: String? = null,
+    val progress: Float? = null,
     val action: () -> Unit
 )
+
+/** Native PS3/PSP XMB-style glowing progress/seekbar. Negative progress renders an indeterminate sweep. */
+class XmbProgressBar(context: Context) : View(context) {
+    var progress: Float = 0f
+        set(value) {
+            val clamped = if (value < 0f) -1f else value.coerceIn(0f, 1f)
+            if (field != clamped) {
+                field = clamped
+                invalidate()
+            }
+        }
+
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x38000000
+        style = Paint.Style.FILL
+    }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x55FFFFFF
+        style = Paint.Style.STROKE
+        strokeWidth = Xmb.dp(context, 1f).toFloat()
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+    private val rect = RectF()
+    private val fillRect = RectF()
+    private val startMs = System.currentTimeMillis()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val barH = min(h, Xmb.dp(context, 5f).toFloat())
+        val top = (h - barH) * 0.5f
+        val radius = barH * 0.5f
+        rect.set(0f, top, w, top + barH)
+
+        canvas.drawRoundRect(rect, radius, radius, trackPaint)
+        canvas.drawRoundRect(rect, radius, radius, borderPaint)
+
+        if (progress < 0f) {
+            val t = ((System.currentTimeMillis() - startMs) % 1400L) / 1400f
+            val sweepW = w * 0.28f
+            val left = -sweepW + (w + sweepW * 2f) * t
+            fillRect.set(max(0f, left), top, min(w, left + sweepW), top + barH)
+            if (fillRect.width() > 1f) {
+                fillPaint.shader = LinearGradient(
+                    fillRect.left, 0f, fillRect.right, 0f,
+                    intArrayOf(0x2278D2FF, 0xFF78D2FF.toInt(), 0x2278D2FF),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
+            }
+            postInvalidateOnAnimation()
+        } else if (progress > 0.002f) {
+            val fillW = max(barH, w * progress)
+            fillRect.set(0f, top, fillW, top + barH)
+            fillPaint.shader = LinearGradient(
+                0f, 0f, fillW, 0f,
+                intArrayOf(0xFF2E86DE.toInt(), Xmb.ACCENT, 0xFFE6F7FF.toInt()),
+                floatArrayOf(0f, 0.78f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
+
+            // Subtle glowing XMB seekbar tip
+            val tipX = fillW.coerceIn(radius, w - radius)
+            val tipY = h * 0.5f
+            glowPaint.color = 0x5578D2FF
+            canvas.drawCircle(tipX, tipY, barH * 0.95f, glowPaint)
+            glowPaint.color = Color.WHITE
+            canvas.drawCircle(tipX, tipY, barH * 0.55f, glowPaint)
+        }
+    }
+}
 
 /** Black-label PS1 square cover data (title, serial, region and colors). */
 class Ps1CoverData(
@@ -746,6 +829,8 @@ class XmbItemList(context: Context) : ScrollView(context) {
     }
     private val rows = mutableListOf<LinearLayout>()
     private val rowTitles = mutableListOf<TextView>()
+    private val rowSubtitles = mutableListOf<TextView>()
+    private val rowProgressBars = mutableListOf<XmbProgressBar>()
     private val rowIcons = mutableListOf<View>()
     private val rowLines = mutableListOf<View>()
 
@@ -778,7 +863,28 @@ class XmbItemList(context: Context) : ScrollView(context) {
     }
 
     fun setItems(newItems: List<XmbItem>, selection: Int) {
+        val sameStructure = items.size == newItems.size &&
+            rows.size == newItems.size &&
+            items.indices.all { items[it].title == newItems[it].title }
         items = newItems
+        if (sameStructure) {
+            newItems.forEachIndexed { index, item ->
+                rowSubtitles.getOrNull(index)?.text = item.subtitle
+                rowProgressBars.getOrNull(index)?.apply {
+                    if (item.progress != null) {
+                        visibility = View.VISIBLE
+                        progress = item.progress
+                    } else {
+                        visibility = View.GONE
+                    }
+                }
+            }
+            if (selection in newItems.indices && selection != selectedIndex) {
+                selectedIndex = selection
+                updateSelection(scroll = false)
+            }
+            return
+        }
         selectedIndex = selection.coerceIn(0, max(0, newItems.size - 1))
         rebuild()
     }
@@ -812,6 +918,8 @@ class XmbItemList(context: Context) : ScrollView(context) {
         column.removeAllViews()
         rows.clear()
         rowTitles.clear()
+        rowSubtitles.clear()
+        rowProgressBars.clear()
         rowIcons.clear()
         rowLines.clear()
 
@@ -865,7 +973,7 @@ class XmbItemList(context: Context) : ScrollView(context) {
                 Xmb.shadow(this)
             }
             textColumn.addView(title)
-            textColumn.addView(TextView(context).apply {
+            val subtitleView = TextView(context).apply {
                 text = item.subtitle
                 textSize = if (landscape) 10.5f else 11.5f
                 typeface = Xmb.regular(context)
@@ -875,7 +983,20 @@ class XmbItemList(context: Context) : ScrollView(context) {
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(0, Xmb.dp(context, 2f), 0, 0)
                 Xmb.shadow(this)
-            })
+            }
+            textColumn.addView(subtitleView)
+
+            val progressBar = XmbProgressBar(context).apply {
+                if (item.progress != null) {
+                    visibility = View.VISIBLE
+                    progress = item.progress
+                } else {
+                    visibility = View.GONE
+                }
+            }
+            textColumn.addView(progressBar, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Xmb.dp(context, 10f)
+            ).apply { topMargin = Xmb.dp(context, 3f) })
 
             // The PSP XMB line under the selected entry (theme: _inc/icons/psp-style/line.png).
             val line = ImageView(context).apply {
@@ -895,6 +1016,8 @@ class XmbItemList(context: Context) : ScrollView(context) {
 
             rows.add(row)
             rowTitles.add(title)
+            rowSubtitles.add(subtitleView)
+            rowProgressBars.add(progressBar)
             rowIcons.add(icon)
             rowLines.add(line)
             column.addView(row)

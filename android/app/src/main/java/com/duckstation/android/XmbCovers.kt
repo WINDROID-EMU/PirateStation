@@ -7,12 +7,15 @@ import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /**
- * Loads the PS1 box art of the covers folder (EmuFolders::Covers), the same directory DuckStation
- * looks up in GameList::GetCoverImagePath(). The native scan already resolves the file per game
- * (serial, file title, then game title, with jpg/jpeg/png/webp extensions), so here we only decode
- * the image in the background and keep the small versions in an in-memory cache.
+ * Loads PS1 box art from the local covers folder (EmuFolders::Covers) or from remote HTTPS URLs
+ * (for Store catalog items), caching decoded bitmaps in memory and downloaded images on disk.
  */
 object XmbCovers {
     private const val MAX_CACHE_BYTES = 12 * 1024 * 1024
@@ -22,6 +25,8 @@ object XmbCovers {
     }
 
     private val waiting = HashMap<String, MutableList<Ps1CoverView>>()
+    private val failedRemoteUrls = ConcurrentHashMap<String, Boolean>()
+    private val remoteExecutor = Executors.newFixedThreadPool(4)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /** The covers directory, created on demand. */
@@ -37,15 +42,26 @@ object XmbCovers {
         return dir
     }
 
-    /** Decodes [path] in the background and paints it into [view], when the game has a cover. */
+    private fun storeCoversDir(context: Context): File =
+        File(context.filesDir, "store_covers").apply { if (!exists()) mkdirs() }
+
+    /** Decodes [path] (local file or https:// URL) in the background and paints it into [view]. */
     fun loadInto(view: Ps1CoverView, path: String?, sizePx: Int) {
         if (path.isNullOrEmpty())
             return
 
         val key = "$path@$sizePx"
+        view.tag = key
+
         val cached = cache.get(key)
         if (cached != null) {
             view.setCoverBitmap(cached)
+            return
+        }
+
+        val isRemote = path.startsWith("http://", ignoreCase = true) ||
+            path.startsWith("https://", ignoreCase = true)
+        if (isRemote && failedRemoteUrls.containsKey(path)) {
             return
         }
 
@@ -58,16 +74,73 @@ object XmbCovers {
             waiting[key] = mutableListOf(view)
         }
 
-        Thread {
-            val bitmap = decode(path, sizePx)
-            val views = synchronized(waiting) { waiting.remove(key) }
-            if (bitmap != null)
-                cache.put(key, bitmap)
-            mainHandler.post {
-                if (bitmap != null)
-                    views?.forEach { it.setCoverBitmap(bitmap) }
+        val appContext = view.context.applicationContext
+        val task = Runnable {
+            val bitmap = if (isRemote) {
+                decodeRemote(appContext, path, sizePx)
+            } else {
+                decode(path, sizePx)
             }
-        }.start()
+            val views = synchronized(waiting) { waiting.remove(key) }
+            if (bitmap != null) {
+                cache.put(key, bitmap)
+            } else if (isRemote) {
+                failedRemoteUrls[path] = true
+            }
+            mainHandler.post {
+                if (bitmap != null) {
+                    views?.forEach { targetView ->
+                        if (targetView.tag == key) {
+                            targetView.setCoverBitmap(bitmap)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isRemote) {
+            remoteExecutor.execute(task)
+        } else {
+            Thread(task).start()
+        }
+    }
+
+    private fun decodeRemote(context: Context, url: String, sizePx: Int): Bitmap? {
+        val cacheName = "${url.hashCode().toUInt().toString(16)}.png"
+        val cacheFile = File(storeCoversDir(context), cacheName)
+        if (cacheFile.isFile && cacheFile.length() > 0L) {
+            return decode(cacheFile.absolutePath, sizePx)
+        }
+
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "PirateStation/1.0")
+            }
+            if (connection.responseCode !in 200..299) {
+                return null
+            }
+            val tmpFile = File(cacheFile.parentFile, "$cacheName.tmp")
+            connection.inputStream.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    input.copyTo(output, 16 * 1024)
+                }
+            }
+            if (tmpFile.length() > 0L) {
+                tmpFile.renameTo(cacheFile)
+                decode(cacheFile.absolutePath, sizePx)
+            } else {
+                tmpFile.delete()
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
     }
 
     private fun decode(path: String, sizePx: Int): Bitmap? {

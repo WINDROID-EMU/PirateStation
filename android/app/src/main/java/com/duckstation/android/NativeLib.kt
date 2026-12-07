@@ -48,6 +48,18 @@ object NativeLib {
     external fun nativeStopEmulation()
     external fun nativePause(paused: Boolean)
     external fun nativeShutdown()
+    external fun nativeNetplayStartHost(port: Int, inputDelay: Int): Boolean
+    external fun nativeNetplayStartHostWithId(port: Int, inputDelay: Int, sessionId: Int): Boolean
+    external fun nativeNetplayJoinHost(endpoint: String, bindPort: Int, inputDelay: Int): Boolean
+    external fun nativeNetplayJoinHostWithId(endpoint: String, bindPort: Int, inputDelay: Int, sessionId: Int): Boolean
+    external fun nativeNetplayGetSessionId(): Int
+    external fun nativeNetplayAnnounceLan(endpoint: String)
+    external fun nativeNetplayDiscoverLanHost(): String
+    external fun nativeNetplayPump()
+    external fun nativeNetplayTryAdmit(): Boolean
+    external fun nativeNetplayAdvance()
+    external fun nativeNetplayGetStatus(): String
+    external fun nativeNetplayLeave()
     external fun nativeSetControllerButton(index: Int, button: Int, pressed: Boolean)
     external fun nativeSetControllerAxis(index: Int, axis: Int, value: Float)
     external fun nativeSetAudioBackend(backend: Int)

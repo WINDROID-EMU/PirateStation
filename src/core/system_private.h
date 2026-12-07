@@ -30,6 +30,10 @@ bool AllocateMemoryStates(size_t state_count, bool recycle_old_textures);
 void FreeMemoryStateStorage(bool release_memory, bool release_textures, bool recycle_textures);
 void LoadMemoryState(MemorySaveState& mss, bool update_display);
 void SaveMemoryState(MemorySaveState& mss);
+size_t GetMaxSaveStateSize(bool is_memory_state);
+bool SaveStateDataToBuffer(std::span<u8> data, size_t* data_size, Error* error);
+bool LoadStateDataFromBuffer(std::span<const u8> data, Error* error);
+void UpdateMemorySaveStateSettings();
 
 bool IsRunaheadActive();
 void IncrementFrameNumber();

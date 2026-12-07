@@ -44,6 +44,8 @@
 #include "video_presenter.h"
 #include "video_thread.h"
 
+#include <thread>
+
 #include "util/cd_image.h"
 #include "util/compress_helpers.h"
 #include "util/gpu_device.h"
@@ -210,7 +212,6 @@ static void UpdateMultitaps();
 
 static std::string GetBootPathFromSaveState(const char* path);
 static bool SaveUndoLoadState();
-static void UpdateMemorySaveStateSettings();
 static bool LoadOneRewindState();
 static bool LoadStateFromBuffer(const SaveStateBuffer& buffer, Error* error, bool update_display);
 static bool LoadStateBufferFromFile(SaveStateBuffer* buffer, std::FILE* fp, Error* error, bool read_title,
@@ -3803,6 +3804,24 @@ bool System::SaveStateDataToBuffer(std::span<u8> data, size_t* data_size, Error*
   }
 
   *data_size = sw.GetPosition();
+  return true;
+}
+
+bool System::LoadStateDataFromBuffer(std::span<const u8> data, Error* error)
+{
+  if (IsShutdown()) [[unlikely]]
+  {
+    Error::SetStringView(error, "System is invalid.");
+    return false;
+  }
+
+  StateWrapper sw(data, StateWrapper::Mode::Read, SAVE_STATE_VERSION);
+  if (!DoState(sw, true))
+  {
+    Error::SetStringView(error, "DoState() failed");
+    return false;
+  }
+
   return true;
 }
 

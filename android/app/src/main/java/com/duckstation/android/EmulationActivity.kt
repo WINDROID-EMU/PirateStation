@@ -24,6 +24,8 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -93,6 +95,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var xmbMenuList: XmbItemList
     private lateinit var pauseMenuNav: XmbGamepadNavigator
     private var pauseMenuItems: List<XmbItem> = emptyList()
+    private var netplayWifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var editingControls: Boolean = false
     private var inputManager: InputManager? = null
     private var externalControllerConnected: Boolean = false
@@ -219,6 +222,8 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         super.onDestroy()
+        releaseNetplayWifiLock()
+        NativeLib.nativeNetplayLeave()
         inputManager?.unregisterInputDeviceListener(inputDeviceListener)
         stopAchievementPolling()
         notificationHandler.removeCallbacksAndMessages(null)
@@ -1021,6 +1026,10 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             iconAsset = Xmb.ICON_DISC_INGAME) {
             showDiscSwitchDialog()
         })
+        items.add(XmbItem("Netplay LAN", "Host, conectar e status de sessão LAN", "NET", Xmb.ACCENT,
+            iconAsset = Xmb.ICON_UI) {
+            showNetplayDialog()
+        })
         items.add(XmbItem("Resetar Console", "Reiniciar o console emulado", "RESET", Xmb.PS1_CIRCLE,
             iconAsset = Xmb.ICON_RESET_INGAME) {
             NativeLib.nativeReset()
@@ -1037,6 +1046,258 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             finish()
         })
         return items
+    }
+
+    private fun acquireNetplayWifiLock() {
+        try {
+            if (netplayWifiLock?.isHeld == true) return
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager ?: return
+            val mode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wm.createWifiLock(mode, "PirateStation:Netplay")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            netplayWifiLock = lock
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseNetplayWifiLock() {
+        try {
+            if (netplayWifiLock?.isHeld == true) {
+                netplayWifiLock?.release()
+            }
+            netplayWifiLock = null
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun getLocalLanIpAddress(): String {
+        return try {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (intf in interfaces) {
+                if (!intf.isUp || intf.isLoopback) continue
+                for (addr in intf.inetAddresses.toList()) {
+                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
+                        val ip = addr.hostAddress ?: continue
+                        if (!ip.startsWith("127.")) return ip
+                    }
+                }
+            }
+            "indisponível"
+        } catch (_: Exception) {
+            "indisponível"
+        }
+    }
+
+    private fun showNetplayDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val localIp = getLocalLanIpAddress()
+        val ipBanner = TextView(this).apply {
+            text = "Seu IP LAN: $localIp"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#58A6FF"))
+            setPadding(0, 0, 0, dp(4))
+        }
+        layout.addView(ipBanner)
+
+        val statusView = TextView(this).apply {
+            text = NativeLib.nativeNetplayGetStatus()
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#B8C7DC"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        layout.addView(statusView)
+
+        fun labeledInput(label: String, defaultText: String, hintText: String = ""): EditText {
+            layout.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                setTextColor(Color.WHITE)
+            })
+            return EditText(this).apply {
+                if (defaultText.isNotEmpty()) setText(defaultText)
+                if (hintText.isNotEmpty()) hint = hintText
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.parseColor("#7A8BA3"))
+                setSingleLine(true)
+                layout.addView(this)
+            }
+        }
+
+        val portInput = labeledInput("Porta UDP (Host / Bind local):", "7000")
+        val delayInput = labeledInput("Input Delay (frames, 2..20):", "6")
+        val endpointInput = labeledInput(
+            "Endpoint do Host (IP:Porta para Guest):",
+            "",
+            "Aguardando Host na LAN ou digite IP:7000"
+        )
+        val sessionIdInput = labeledInput("Session ID (opcional, hex ou decimal):", "")
+
+        fun parseSessionId(): Int {
+            val raw = sessionIdInput.text.toString().trim()
+            if (raw.isEmpty()) return 0
+            return try {
+                if (raw.startsWith("0x", ignoreCase = true)) {
+                    raw.substring(2).toLong(16).toInt()
+                } else {
+                    raw.toInt()
+                }
+            } catch (_: NumberFormatException) {
+                0
+            }
+        }
+
+        val hostBtn = TextView(this).apply {
+            text = "Iniciar Host LAN"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = pillDrawable(Color.parseColor("#2A4D8F"), Color.parseColor("#58A6FF"))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                val port = portInput.text.toString().trim().toIntOrNull() ?: 7000
+                val delay = delayInput.text.toString().trim().toIntOrNull() ?: 6
+                acquireNetplayWifiLock()
+                val ok = NativeLib.nativeNetplayStartHostWithId(port, delay, parseSessionId())
+                if (ok && localIp.count { it == '.' } == 3) {
+                    NativeLib.nativeNetplayAnnounceLan("$localIp:$port")
+                } else if (!ok) {
+                    releaseNetplayWifiLock()
+                }
+                statusView.text = NativeLib.nativeNetplayGetStatus()
+                Toast.makeText(
+                    this@EmulationActivity,
+                    if (ok) "Host LAN iniciado em $localIp:$port" else "Falha ao iniciar Host LAN",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        layout.addView(hostBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+
+        val joinBtn = TextView(this).apply {
+            text = "Conectar ao Host (Guest)"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = pillDrawable(Color.parseColor("#244A3A"), Color.parseColor("#4EC98B"))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                val endpoint = endpointInput.text.toString().trim()
+                if (endpoint.isEmpty()) {
+                    Toast.makeText(
+                        this@EmulationActivity,
+                        "Aguarde encontrar o Host na LAN ou digite IP:Porta",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+                val bindPort = portInput.text.toString().trim().toIntOrNull() ?: 0
+                val delay = delayInput.text.toString().trim().toIntOrNull() ?: 6
+                acquireNetplayWifiLock()
+                val ok = NativeLib.nativeNetplayJoinHostWithId(endpoint, bindPort, delay, parseSessionId())
+                if (!ok) releaseNetplayWifiLock()
+                statusView.text = NativeLib.nativeNetplayGetStatus()
+                Toast.makeText(
+                    this@EmulationActivity,
+                    if (ok) "Conectando a $endpoint" else "Falha ao conectar em $endpoint",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        layout.addView(joinBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
+        val refreshBtn = TextView(this).apply {
+            text = "Atualizar Status"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = pillDrawable(Color.parseColor("#243040"), Color.parseColor("#8FA0B8"))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                NativeLib.nativeNetplayPump()
+                statusView.text = NativeLib.nativeNetplayGetStatus()
+            }
+        }
+        layout.addView(refreshBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
+        val leaveBtn = TextView(this).apply {
+            text = "Encerrar Sessão Netplay"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = pillDrawable(Color.parseColor("#4A2B2B"), Color.parseColor("#E06C75"))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                NativeLib.nativeNetplayLeave()
+                releaseNetplayWifiLock()
+                statusView.text = NativeLib.nativeNetplayGetStatus()
+                Toast.makeText(this@EmulationActivity, "Sessão encerrada", Toast.LENGTH_SHORT).show()
+            }
+        }
+        layout.addView(leaveBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
+        val scroll = ScrollView(this).apply { addView(layout) }
+        val dialog = XmbDialog.show(
+            activity = this,
+            title = "Netplay LAN",
+            iconAsset = Xmb.ICON_UI,
+            customContent = scroll,
+            secondaryLabel = "Fechar",
+            onSecondary = { resumeFromMenu() },
+            onCancel = { resumeFromMenu() }
+        )
+
+        val pollHandler = Handler(Looper.getMainLooper())
+        var autoFilledEndpoint = false
+        val pollTask = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing) return
+                NativeLib.nativeNetplayPump()
+                val status = NativeLib.nativeNetplayGetStatus()
+                statusView.text = status
+                if (status.contains("running=1")) {
+                    ipBanner.text = "Seu IP LAN: $localIp • CONECTADO!"
+                    ipBanner.setTextColor(Color.parseColor("#4EC98B"))
+                } else if (status == "idle" || status.startsWith("error")) {
+                    val discovered = NativeLib.nativeNetplayDiscoverLanHost()
+                    if (discovered.isNotEmpty()) {
+                        ipBanner.text = "Seu IP LAN: $localIp • Host encontrado: $discovered"
+                        ipBanner.setTextColor(Color.parseColor("#4EC98B"))
+                        if (!autoFilledEndpoint && endpointInput.text.toString().trim().isEmpty()) {
+                            endpointInput.setText(discovered)
+                            autoFilledEndpoint = true
+                        }
+                    }
+                }
+                pollHandler.postDelayed(this, 300)
+            }
+        }
+        pollHandler.postDelayed(pollTask, 300)
+        dialog.setOnDismissListener {
+            pollHandler.removeCallbacks(pollTask)
+        }
     }
 
     private fun showDiscSwitchDialog() {

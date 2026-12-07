@@ -233,7 +233,6 @@ void Pad::Reset()
 
 bool Pad::ShouldAvoidSavingToState()
 {
-  // Currently only runahead, will also be used for netplay.
   return g_settings.IsRunaheadEnabled();
 }
 

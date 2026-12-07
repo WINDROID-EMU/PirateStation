@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: CC-BY-NC-ND-4.0
 
 #include "android_host.h"
+#include "netplay_session.h"
 
 #include "core/achievements.h"
 #include "core/achievements_private.h"
@@ -521,10 +522,83 @@ void SetPaused(bool paused)
   });
 }
 
+static void ApplyAxisValueToController(Controller* controller, int axis, float value)
+{
+  // Map axis 0..3 (LeftX, LeftY, RightX, RightY) to AnalogController half-axis bind indices.
+  // Note: HalfAxis order is Left, Right, Down, Up (so Y axes map +value to Down and -value to Up).
+  const u32 base = static_cast<u32>(AnalogController::Button::Count) + static_cast<u32>(axis) * 2;
+  const float neg = (value < 0.0f) ? std::min(1.0f, -value) : 0.0f;
+  const float pos = (value > 0.0f) ? std::min(1.0f, value) : 0.0f;
+  if (axis == 1 || axis == 3)
+  {
+    controller->SetBindState(base, pos);
+    controller->SetBindState(base + 1, neg);
+  }
+  else
+  {
+    controller->SetBindState(base, neg);
+    controller->SetBindState(base + 1, pos);
+  }
+}
+
+static void EnsureNetplayPlayer2Attached()
+{
+  if (Pad::GetController(1))
+    return;
+
+  Controller* const p1 = Pad::GetController(0);
+  const ControllerType p2_type = p1 ? p1->GetType() : ControllerType::AnalogController;
+  if (p2_type == ControllerType::None)
+    return;
+
+  std::unique_ptr<Controller> p2 = Controller::Create(p2_type, 1);
+  if (p2)
+  {
+    auto lock = Core::GetSettingsLock();
+    if (SettingsInterface* si = Core::GetSettingsInterface())
+      p2->LoadSettings(*si, Controller::GetSettingsSection(1).c_str(), true);
+    Pad::SetController(1, std::move(p2));
+    __android_log_print(ANDROID_LOG_INFO, "PirateNetplay", "Attached Player 2 controller (type=%d)",
+                        static_cast<int>(p2_type));
+  }
+}
+
+static void ApplyResolvedNetplayPads()
+{
+  auto& netplay = AndroidNetplay::NetplaySession::Get();
+  EnsureNetplayPlayer2Attached();
+
+  for (int slot = 0; slot < 2; ++slot)
+  {
+    AndroidNetplay::NetplayPadState pad{};
+    if (!netplay.GetResolvedPad(slot, &pad))
+      continue;
+
+    Controller* const controller = Pad::GetController(static_cast<u32>(slot));
+    if (!controller)
+      continue;
+
+    for (u32 b = 0; b < 16; ++b)
+      controller->SetBindState(b, ((pad.buttons & (1u << b)) != 0) ? 1.0f : 0.0f);
+
+    for (int axis = 0; axis < 4; ++axis)
+    {
+      const float normalized = (static_cast<float>(pad.axes[static_cast<std::size_t>(axis)]) - 127.5f) / 127.5f;
+      ApplyAxisValueToController(controller, axis, normalized);
+    }
+  }
+}
+
 void SetControllerButton(int index, int button, bool pressed)
 {
   if (!s_state.initialized.load(std::memory_order_acquire) || index < 0 || button < 0)
     return;
+
+  if (index == 0 && AndroidNetplay::NetplaySession::Get().IsActive())
+  {
+    AndroidNetplay::NetplaySession::Get().SetLocalButton(button, pressed);
+    return;
+  }
 
   Host::RunOnCoreThread([index, button, pressed]() {
     Controller* const controller = Pad::GetController(static_cast<u32>(index));
@@ -538,26 +612,16 @@ void SetControllerAxis(int index, int axis, float value)
   if (!s_state.initialized.load(std::memory_order_acquire) || index < 0 || axis < 0 || axis >= 4)
     return;
 
+  if (index == 0 && AndroidNetplay::NetplaySession::Get().IsActive())
+  {
+    AndroidNetplay::NetplaySession::Get().SetLocalAxis(axis, value);
+    return;
+  }
+
   Host::RunOnCoreThread([index, axis, value]() {
     Controller* const controller = Pad::GetController(static_cast<u32>(index));
-    if (!controller)
-      return;
-
-    // Map axis 0..3 (LeftX, LeftY, RightX, RightY) to AnalogController half-axis bind indices.
-    // Note: HalfAxis order is Left, Right, Down, Up (so Y axes map +value to Down and -value to Up).
-    const u32 base = static_cast<u32>(AnalogController::Button::Count) + static_cast<u32>(axis) * 2;
-    const float neg = (value < 0.0f) ? std::min(1.0f, -value) : 0.0f;
-    const float pos = (value > 0.0f) ? std::min(1.0f, value) : 0.0f;
-    if (axis == 1 || axis == 3)
-    {
-      controller->SetBindState(base, pos);
-      controller->SetBindState(base + 1, neg);
-    }
-    else
-    {
-      controller->SetBindState(base, neg);
-      controller->SetBindState(base + 1, pos);
-    }
+    if (controller)
+      ApplyAxisValueToController(controller, axis, value);
   });
 }
 
@@ -1903,7 +1967,21 @@ void Host::PumpMessagesOnCoreThread(u64 wait_until)
         if (now >= wait_until || s_state.shutdown_requested.load(std::memory_order_acquire))
           break;
 
-        const auto wait_ns = std::chrono::nanoseconds(static_cast<s64>(Timer::ConvertValueToNanoseconds(wait_until - now)));
+        if (AndroidNetplay::NetplaySession::Get().IsActive())
+        {
+          lock.unlock();
+          AndroidNetplay::NetplaySession::Get().Pump();
+          lock.lock();
+          if (!s_state.core_thread_events.empty())
+            continue;
+        }
+
+        const Timer::Value after_pump = Timer::GetCurrentValue();
+        if (after_pump >= wait_until || s_state.shutdown_requested.load(std::memory_order_acquire))
+          break;
+
+        const auto wait_ns =
+          std::chrono::nanoseconds(static_cast<s64>(Timer::ConvertValueToNanoseconds(wait_until - after_pump)));
         s_state.core_thread_cv.wait_for(lock, wait_ns);
         if (s_state.core_thread_events.empty())
           break;
@@ -1915,6 +1993,92 @@ void Host::PumpMessagesOnCoreThread(u64 wait_until)
 
     if (event)
       event();
+  }
+
+  static thread_local bool in_netplay_gate = false;
+  if (wait_until == 0 && !in_netplay_gate && System::IsValid() && AndroidNetplay::NetplaySession::Get().IsActive())
+  {
+    in_netplay_gate = true;
+    auto& netplay = AndroidNetplay::NetplaySession::Get();
+
+    if (netplay.NeedsHostSnapshot())
+    {
+      AndroidHost::EnsureNetplayPlayer2Attached();
+      const size_t max_size = System::GetMaxSaveStateSize(false);
+      std::vector<u8> state_buf(max_size);
+      size_t actual_size = 0;
+      Error err;
+      if (System::SaveStateDataToBuffer(state_buf, &actual_size, &err))
+      {
+        netplay.SetHostSnapshot(state_buf.data(), actual_size);
+      }
+      else
+      {
+        __android_log_print(ANDROID_LOG_ERROR, "PirateNetplay", "SaveStateDataToBuffer failed: %s",
+                            err.GetDescription().c_str());
+      }
+    }
+
+    std::vector<u8> guest_state;
+    if (netplay.TakePendingGuestSnapshot(&guest_state))
+    {
+      AndroidHost::EnsureNetplayPlayer2Attached();
+      Error err;
+      if (System::LoadStateDataFromBuffer(guest_state, &err))
+      {
+        __android_log_print(ANDROID_LOG_INFO, "PirateNetplay", "Loaded host state (%zu bytes)", guest_state.size());
+      }
+      else
+      {
+        __android_log_print(ANDROID_LOG_ERROR, "PirateNetplay", "LoadStateDataFromBuffer failed: %s",
+                            err.GetDescription().c_str());
+      }
+      netplay.MarkGuestSnapshotLoaded();
+    }
+
+    if (System::IsRunning())
+    {
+      const u32 core_frame = System::GetFrameNumber();
+      netplay.EndFrame(core_frame);
+
+      while (System::IsRunning() && !s_state.shutdown_requested.load(std::memory_order_acquire) && netplay.IsActive())
+      {
+        std::vector<u8> late_guest_state;
+        if (netplay.TakePendingGuestSnapshot(&late_guest_state))
+        {
+          AndroidHost::EnsureNetplayPlayer2Attached();
+          Error err;
+          if (!System::LoadStateDataFromBuffer(late_guest_state, &err))
+          {
+            __android_log_print(ANDROID_LOG_ERROR, "PirateNetplay", "LoadStateDataFromBuffer failed: %s",
+                                err.GetDescription().c_str());
+          }
+          netplay.MarkGuestSnapshotLoaded();
+        }
+
+        if (netplay.BeginFrame(core_frame))
+        {
+          AndroidHost::ApplyResolvedNetplayPads();
+          break;
+        }
+
+        for (;;)
+        {
+          MoveOnlyFunction<void()> event;
+          {
+            std::unique_lock lock(s_state.core_thread_mutex);
+            if (s_state.core_thread_events.empty())
+              break;
+            event = std::move(s_state.core_thread_events.front());
+            s_state.core_thread_events.pop_front();
+          }
+          if (event)
+            event();
+        }
+      }
+    }
+
+    in_netplay_gate = false;
   }
 }
 

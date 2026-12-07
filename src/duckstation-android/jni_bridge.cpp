@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: CC-BY-NC-ND-4.0
 
 #include "android_host.h"
+#include "netplay_session.h"
 
 #include "util/http_downloader.h"
 
@@ -265,6 +266,106 @@ JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativePause(JNIEnv
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeShutdown(JNIEnv* /*env*/, jobject /*thiz*/)
 {
   AndroidHost::Shutdown();
+}
+
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayStartHost(JNIEnv* /*env*/,
+                                                                                         jobject /*thiz*/,
+                                                                                         jint port, jint input_delay)
+{
+  return AndroidNetplay::NetplaySession::Get().StartHost(static_cast<std::uint16_t>(port),
+                                                         static_cast<std::uint8_t>(input_delay))
+           ? JNI_TRUE
+           : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayStartHostWithId(JNIEnv* /*env*/,
+                                                                                               jobject /*thiz*/,
+                                                                                               jint port,
+                                                                                               jint input_delay,
+                                                                                               jint session_id)
+{
+  return AndroidNetplay::NetplaySession::Get().StartHost(static_cast<std::uint16_t>(port),
+                                                         static_cast<std::uint8_t>(input_delay),
+                                                         static_cast<std::uint32_t>(session_id))
+           ? JNI_TRUE
+           : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayJoinHost(JNIEnv* env,
+                                                                                        jobject /*thiz*/,
+                                                                                        jstring endpoint,
+                                                                                        jint bind_port,
+                                                                                        jint input_delay)
+{
+  return AndroidNetplay::NetplaySession::Get().JoinHost(JStringToStdString(env, endpoint),
+                                                        static_cast<std::uint16_t>(bind_port),
+                                                        static_cast<std::uint8_t>(input_delay))
+           ? JNI_TRUE
+           : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayJoinHostWithId(JNIEnv* env,
+                                                                                              jobject /*thiz*/,
+                                                                                              jstring endpoint,
+                                                                                              jint bind_port,
+                                                                                              jint input_delay,
+                                                                                              jint session_id)
+{
+  return AndroidNetplay::NetplaySession::Get().JoinHost(JStringToStdString(env, endpoint),
+                                                        static_cast<std::uint16_t>(bind_port),
+                                                        static_cast<std::uint8_t>(input_delay),
+                                                        static_cast<std::uint32_t>(session_id))
+           ? JNI_TRUE
+           : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayGetSessionId(JNIEnv* /*env*/,
+                                                                                        jobject /*thiz*/)
+{
+  return static_cast<jint>(AndroidNetplay::NetplaySession::Get().GetSessionId());
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayAnnounceLan(JNIEnv* env,
+                                                                                       jobject /*thiz*/,
+                                                                                       jstring endpoint)
+{
+  AndroidNetplay::NetplaySession::Get().AnnounceLanEndpoint(JStringToStdString(env, endpoint));
+}
+
+JNIEXPORT jstring JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayDiscoverLanHost(JNIEnv* env,
+                                                                                              jobject /*thiz*/)
+{
+  return StdStringToJString(env, AndroidNetplay::NetplaySession::Get().DiscoverLanHost());
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayPump(JNIEnv* /*env*/,
+                                                                                jobject /*thiz*/)
+{
+  AndroidNetplay::NetplaySession::Get().Pump();
+}
+
+JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayTryAdmit(JNIEnv* /*env*/,
+                                                                                         jobject /*thiz*/)
+{
+  return AndroidNetplay::NetplaySession::Get().TryAdmit() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayAdvance(JNIEnv* /*env*/,
+                                                                                   jobject /*thiz*/)
+{
+  AndroidNetplay::NetplaySession::Get().Advance();
+}
+
+JNIEXPORT jstring JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayGetStatus(JNIEnv* env,
+                                                                                         jobject /*thiz*/)
+{
+  return StdStringToJString(env, AndroidNetplay::NetplaySession::Get().GetStatus());
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeNetplayLeave(JNIEnv* /*env*/,
+                                                                                  jobject /*thiz*/)
+{
+  AndroidNetplay::NetplaySession::Get().Leave();
 }
 
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeSetControllerButton(JNIEnv* /*env*/, jobject /*thiz*/,

@@ -7,6 +7,8 @@ set(ANDROID_HOST_SRCS
   android_host.cpp
   android_host.h
   jni_bridge.cpp
+  netplay_session.cpp
+  netplay_session.h
 )
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -39,6 +41,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     list(APPEND CMAKE_PREFIX_PATH "${ANDROID_DEPS_DIR}")
   endif()
 
+  set(RNET_ENABLE_ICE OFF CACHE BOOL "" FORCE)
+  set(RNET_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(RNET_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   add_subdirectory("${DUCKSTATION_ROOT}/dep" "${CMAKE_CURRENT_BINARY_DIR}/dep")
   add_subdirectory("${DUCKSTATION_ROOT}/src/common" "${CMAKE_CURRENT_BINARY_DIR}/src/common")
   add_subdirectory("${DUCKSTATION_ROOT}/src/util" "${CMAKE_CURRENT_BINARY_DIR}/src/util")
@@ -59,7 +64,9 @@ target_link_libraries(duckstation-android PRIVATE
   common
   util
   rcheevos
+  recomp_net::recomp_net
   scmversion
+  ZLIB::ZLIB
   android
   aaudio
   log

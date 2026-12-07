@@ -251,6 +251,11 @@ JNIEXPORT jboolean JNICALL Java_com_duckstation_android_NativeLib_nativeBootFile
   return AndroidHost::BootFile(JStringToStdString(env, path)) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeStopEmulation(JNIEnv* /*env*/, jobject /*thiz*/)
+{
+  AndroidHost::StopEmulation();
+}
+
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativePause(JNIEnv* /*env*/, jobject /*thiz*/,
                                                                           jboolean paused)
 {

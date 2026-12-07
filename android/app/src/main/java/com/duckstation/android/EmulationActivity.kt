@@ -224,7 +224,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         notificationHandler.removeCallbacksAndMessages(null)
         if (instanceId == activeInstanceId) {
             NativeLib.nativeSetSurface(null, 0, 0)
-            NativeLib.nativeShutdown()
+            NativeLib.nativeStopEmulation()
         }
     }
 

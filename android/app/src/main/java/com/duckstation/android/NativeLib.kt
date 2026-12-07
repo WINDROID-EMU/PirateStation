@@ -45,6 +45,7 @@ object NativeLib {
     external fun nativeInitialize(dataDir: String): Boolean
     external fun nativeSetSurface(surface: Surface?, width: Int, height: Int)
     external fun nativeBootFile(path: String): Boolean
+    external fun nativeStopEmulation()
     external fun nativePause(paused: Boolean)
     external fun nativeShutdown()
     external fun nativeSetControllerButton(index: Int, button: Int, pressed: Boolean)

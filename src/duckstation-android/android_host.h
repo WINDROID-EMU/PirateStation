@@ -24,6 +24,9 @@ void SetSurface(ANativeWindow* window, int width, int height);
 /// Boots a PS1 disc image (ISO/CUE/CHD/PBP) or PlayStation executable (EXE).
 bool BootFile(const std::string& path);
 
+/// Stops the currently running emulation system asynchronously on the core thread.
+void StopEmulation();
+
 /// Pauses or resumes emulation on the core thread.
 void SetPaused(bool paused);
 

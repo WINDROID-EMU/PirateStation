@@ -336,11 +336,28 @@ void ApplyDefaultSettings()
 
 } // namespace
 
+static void AndroidLogCallback(void* /*user_param*/, Log::MessageCategory category, const char* /*func*/,
+                               std::string_view message)
+{
+  const Log::Level level = Log::UnpackLevel(category);
+  if (level > Log::Level::Info)
+    return;
+  const Log::Channel ch = Log::UnpackChannel(category);
+  const auto& names = Log::GetChannelNames();
+  const char* ch_name =
+    (static_cast<size_t>(ch) < names.size()) ? names[static_cast<size_t>(ch)] : "Core";
+  const int prio = (level == Log::Level::Error)   ? ANDROID_LOG_ERROR :
+                   (level == Log::Level::Warning) ? ANDROID_LOG_WARN :
+                                                    ANDROID_LOG_INFO;
+  __android_log_print(prio, "DuckStationCore", "[%s] %.*s", ch_name, static_cast<int>(message.size()), message.data());
+}
+
 bool Initialize(const std::string& data_dir)
 {
   if (s_state.initialized.load(std::memory_order_acquire))
     return true;
 
+  Log::RegisterCallback(&AndroidLogCallback, nullptr);
   CrashHandler::Install(&Bus::CleanupMemoryMap);
 
   Error error;
@@ -404,6 +421,7 @@ void Shutdown()
   }
 
   Core::ProcessShutdown();
+  Log::UnregisterCallback(&AndroidLogCallback, nullptr);
   __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "DuckStation Android host shut down");
 }
 
@@ -454,7 +472,7 @@ void SetSurface(ANativeWindow* window, int width, int height)
       sync->cv.notify_one();
     });
     std::unique_lock lk(sync->mutex);
-    sync->cv.wait_for(lk, std::chrono::seconds(2), [&sync]() { return sync->done; });
+    sync->cv.wait_for(lk, std::chrono::milliseconds(300), [&sync]() { return sync->done; });
   }
   else if (window_changed)
   {
@@ -497,6 +515,17 @@ bool BootFile(const std::string& path)
     }
   });
   return true;
+}
+
+void StopEmulation()
+{
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  Host::RunOnCoreThread([]() {
+    if (System::IsValid())
+      System::ShutdownSystem(false);
+  });
 }
 
 void SetPaused(bool paused)

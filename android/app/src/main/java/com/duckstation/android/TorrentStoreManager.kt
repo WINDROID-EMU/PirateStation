@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
+import org.libtorrent4j.SessionParams
+import org.libtorrent4j.SettingsPack
 import org.libtorrent4j.Sha1Hash
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
@@ -112,8 +114,13 @@ object TorrentStoreManager {
             session?.let {
                 if (it.isRunning) return it
             }
+            val settings = SettingsPack().apply {
+                setEnableDht(true)
+                setMaxMetadataSize(32 * 1024 * 1024)
+                setDhtBootstrapNodes(DHT_BOOTSTRAP_NODES)
+            }
             val sm = SessionManager()
-            sm.start()
+            sm.start(SessionParams(settings))
             session = sm
             startMonitorLoop()
             return sm
@@ -123,11 +130,35 @@ object TorrentStoreManager {
     /**
      * Resolves a magnet:? URI to raw bencoded .torrent bytes using DHT/trackers.
      */
-    fun fetchMagnetMetadata(magnetUri: String, tempDir: File, timeoutSeconds: Int = 45): ByteArray? {
+    fun fetchMagnetMetadata(magnetUri: String, tempDir: File, timeoutSeconds: Int = 90): ByteArray? {
         if (!tempDir.exists()) tempDir.mkdirs()
         val sm = ensureSession()
-        return sm.fetchMagnet(magnetUri, timeoutSeconds, tempDir)
+        val effectiveMagnet = appendFallbackTrackersIfMissing(magnetUri)
+        return sm.fetchMagnet(effectiveMagnet, timeoutSeconds, tempDir)
     }
+
+    private fun appendFallbackTrackersIfMissing(magnetUri: String): String {
+        if (!magnetUri.startsWith("magnet:", ignoreCase = true)) return magnetUri
+        if (magnetUri.contains("&tr=", ignoreCase = true)) return magnetUri
+        return buildString {
+            append(magnetUri)
+            for (tracker in FALLBACK_TRACKERS) {
+                append("&tr=")
+                append(java.net.URLEncoder.encode(tracker, "UTF-8"))
+            }
+        }
+    }
+
+    private const val DHT_BOOTSTRAP_NODES =
+        "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881,dht.libtorrent.org:25401"
+
+    private val FALLBACK_TRACKERS = listOf(
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "https://tracker.tamersunion.org:443/announce"
+    )
 
     /**
      * Starts downloading a single StoreItem (.chd) either via libtorrent4j (selective file priority)
@@ -273,8 +304,15 @@ object TorrentStoreManager {
     private fun runTorrentDownload(context: Context, task: DownloadTask) {
         try {
             val sm = ensureSession()
-            val ti = resolveTorrentInfo(context, task)
-                ?: throw IllegalStateException("Não foi possível obter os metadados do torrent.")
+            val diagnostics = mutableListOf<String>()
+            val ti = resolveTorrentInfo(context, task, diagnostics)
+                ?: throw IllegalStateException(
+                    if (diagnostics.isEmpty()) {
+                        "Não foi possível obter os metadados do torrent."
+                    } else {
+                        "Não foi possível obter os metadados do torrent (${diagnostics.joinToString("; ")})."
+                    }
+                )
 
             val targetIndex = resolveTargetFileIndex(ti, task)
             if (targetIndex < 0 || targetIndex >= ti.numFiles()) {
@@ -325,37 +363,56 @@ object TorrentStoreManager {
     }
 
     private fun torrentCacheKey(sourceUrl: String): String {
-        val btihMatch = Regex("""btih:([a-fA-F0-9]{40})""").find(sourceUrl)
+        val btihMatch = Regex("""btih:([a-fA-F0-9]{40}|[a-zA-Z2-7]{32})""").find(sourceUrl)
         return btihMatch?.groupValues?.getOrNull(1)?.lowercase()
             ?: sourceUrl.hashCode().toUInt().toString(16)
     }
 
-    private fun resolveTorrentInfo(context: Context, task: DownloadTask): TorrentInfo? {
+    private fun resolveTorrentInfo(
+        context: Context,
+        task: DownloadTask,
+        diagnostics: MutableList<String>
+    ): TorrentInfo? {
         val key = torrentCacheKey(task.sourceUrl)
         torrentInfoCache[key]?.let { return it }
 
         torrentBytesCache[task.sourceUrl]?.let { cachedBytes ->
-            val ti = TorrentInfo.bdecode(cachedBytes)
-            torrentInfoCache[key] = ti
-            return ti
+            try {
+                val ti = TorrentInfo.bdecode(cachedBytes)
+                torrentInfoCache[key] = ti
+                return ti
+            } catch (_: Throwable) {
+                torrentBytesCache.remove(task.sourceUrl)
+            }
         }
 
         val cacheDir = File(context.filesDir, "store_torrents").apply { if (!exists()) mkdirs() }
         val cachedFile = File(cacheDir, "$key.torrent")
         if (cachedFile.isFile && cachedFile.length() > 0L) {
-            val ti = TorrentInfo(cachedFile)
-            torrentInfoCache[key] = ti
-            return ti
+            try {
+                val ti = TorrentInfo(cachedFile)
+                torrentInfoCache[key] = ti
+                return ti
+            } catch (_: Throwable) {
+                cachedFile.delete()
+            }
         }
 
         // 1. Try direct .torrent URL extracted from Minerva /rom?id=... detail page
         val detailUrl = task.romDetailUrl
         if (!detailUrl.isNullOrEmpty()) {
-            val torrentUrl = fetchTorrentUrlFromMinervaRomPage(detailUrl)
-            if (!torrentUrl.isNullOrEmpty() && streamUrlToFile(torrentUrl, cachedFile)) {
-                val ti = TorrentInfo(cachedFile)
-                torrentInfoCache[key] = ti
-                return ti
+            val torrentUrl = fetchTorrentUrlFromMinervaRomPage(detailUrl, diagnostics)
+            if (!torrentUrl.isNullOrEmpty()) {
+                if (streamUrlToFile(torrentUrl, cachedFile, diagnostics)) {
+                    try {
+                        val ti = TorrentInfo(cachedFile)
+                        torrentInfoCache[key] = ti
+                        return ti
+                    } catch (t: Throwable) {
+                        cachedFile.delete()
+                        diagnostics.add("torrent inválido: ${t.message ?: t.javaClass.simpleName}")
+                    }
+                }
             }
         }
 
@@ -367,51 +424,80 @@ object TorrentStoreManager {
                 torrentInfoCache[key] = ti
                 return ti
             }
+            diagnostics.add("arquivo local não encontrado")
         }
 
         // 3. Direct HTTP(S) .torrent URL
         if (task.sourceUrl.startsWith("http://", ignoreCase = true) ||
             task.sourceUrl.startsWith("https://", ignoreCase = true)
         ) {
-            if (streamUrlToFile(task.sourceUrl, cachedFile)) {
-                val ti = TorrentInfo(cachedFile)
-                torrentInfoCache[key] = ti
-                return ti
+            if (streamUrlToFile(task.sourceUrl, cachedFile, diagnostics)) {
+                try {
+                    val ti = TorrentInfo(cachedFile)
+                    torrentInfoCache[key] = ti
+                    return ti
+                } catch (t: Throwable) {
+                    cachedFile.delete()
+                    diagnostics.add("torrent inválido: ${t.message ?: t.javaClass.simpleName}")
+                }
             }
         }
 
         // 4. Fallback: magnet DHT/tracker metadata fetch
         if (task.sourceUrl.startsWith("magnet:", ignoreCase = true)) {
             val tempDir = File(context.cacheDir, "store_torrent_tmp")
-            val bytes = fetchMagnetMetadata(task.sourceUrl, tempDir, 45)
+            val bytes = try {
+                fetchMagnetMetadata(task.sourceUrl, tempDir, 90)
+            } catch (t: Throwable) {
+                diagnostics.add("magnet erro: ${t.message ?: t.javaClass.simpleName}")
+                null
+            }
             if (bytes != null && bytes.isNotEmpty()) {
                 cachedFile.writeBytes(bytes)
                 val ti = TorrentInfo(cachedFile)
                 torrentInfoCache[key] = ti
                 return ti
             }
+            val dhtNodes = session?.dhtNodes() ?: 0L
+            diagnostics.add("magnet timeout (90s, DHT=$dhtNodes)")
         }
 
         return null
     }
 
-    private fun fetchTorrentUrlFromMinervaRomPage(romDetailUrl: String): String? {
+    private fun fetchTorrentUrlFromMinervaRomPage(
+        romDetailUrl: String,
+        diagnostics: MutableList<String>
+    ): String? {
         return try {
             val headers = arrayOf("User-Agent: Mozilla/5.0 (Linux; Android 14) PirateStation/1.0")
             val resp = HttpHelper.request(romDetailUrl, null, headers, 20)
             val code = (resp[0] as? String)?.toIntOrNull() ?: -1
-            if (code !in 200..299) return null
+            if (code !in 200..299) {
+                val err = resp[1] as? String ?: ""
+                diagnostics.add("página ROM HTTP $code${if (err.isNotEmpty()) " ($err)" else ""}")
+                return null
+            }
             val html = (resp[3] as? ByteArray)?.toString(Charsets.UTF_8) ?: return null
             val regex = Regex("""href\s*=\s*["']([^"']+\.torrent(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
-            val rawHref = regex.find(html)?.groupValues?.getOrNull(1) ?: return null
+            val rawHref = regex.find(html)?.groupValues?.getOrNull(1)
+            if (rawHref == null) {
+                diagnostics.add("sem link .torrent na página")
+                return null
+            }
             val unescaped = rawHref.replace("&amp;", "&").replace(" ", "%20")
             URI(romDetailUrl).resolve(unescaped).toString()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            diagnostics.add("página ROM erro: ${t.message ?: t.javaClass.simpleName}")
             null
         }
     }
 
-    private fun streamUrlToFile(url: String, destFile: File): Boolean {
+    private fun streamUrlToFile(
+        url: String,
+        destFile: File,
+        diagnostics: MutableList<String>
+    ): Boolean {
         var connection: HttpURLConnection? = null
         return try {
             val tmp = File(destFile.parentFile, "${destFile.name}.tmp")
@@ -421,7 +507,11 @@ object TorrentStoreManager {
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) PirateStation/1.0")
             }
-            if (connection.responseCode !in 200..299) return false
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                diagnostics.add("download .torrent HTTP $code")
+                return false
+            }
             connection.inputStream.use { input ->
                 FileOutputStream(tmp).use { output ->
                     input.copyTo(output, 32 * 1024)
@@ -432,9 +522,11 @@ object TorrentStoreManager {
                 tmp.renameTo(destFile)
             } else {
                 tmp.delete()
+                diagnostics.add("download .torrent vazio")
                 false
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            diagnostics.add("download .torrent erro: ${t.message ?: t.javaClass.simpleName}")
             false
         } finally {
             connection?.disconnect()

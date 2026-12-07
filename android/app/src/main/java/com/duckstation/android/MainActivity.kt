@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -415,28 +416,148 @@ class MainActivity : Activity() {
                 })
                 items.add(XmbItem("Sobre", "PirateStation • Créditos e links",
                     "INFO", Color.WHITE, iconAsset = Xmb.ICON_ABOUT) {
-                    XmbDialog.show(
-                        activity = this,
-                        title = "Sobre o PirateStation",
-                        iconAsset = Xmb.ICON_ABOUT,
-                        message =
-                            "Emulador de PlayStation 1 baseado no DuckStation.\n\n" +
-                            "Créditos:\n" +
-                            "• DuckStation (Connor McLaughlin / stenzek):\n" +
-                            "  https://github.com/stenzek/duckstation\n\n" +
-                            "• Tema XMB (jovemlcxx / es-theme-xmb-fcamod):\n" +
-                            "  https://github.com/jovemlcxx/es-theme-xmb-fcamod\n\n" +
-                            "• PirateStation (WINDROID-EMU):\n" +
-                            "  https://github.com/WINDROID-EMU/PirateStation\n\n" +
-                            "• Canal no YouTube:\n" +
-                            "  https://www.youtube.com/@ACASADOEMULADOR",
-                        linkify = true,
-                        primaryLabel = "OK"
-                    )
+                    showAboutDialog()
                 })
             }
         }
         return items
+    }
+
+    /** Displays the About dialog with clickable GitHub author icons and YouTube channel link. */
+    private fun showAboutDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        container.addView(TextView(this).apply {
+            text = "Emulador de PlayStation 1 baseado no DuckStation."
+            textSize = 13.5f
+            lineHeight = dp(19)
+            typeface = Xmb.regular(this@MainActivity)
+            setTextColor(0xE6FFFFFF.toInt())
+            Xmb.shadow(this)
+        })
+
+        container.addView(TextView(this).apply {
+            text = "Créditos:"
+            textSize = 13.5f
+            typeface = Xmb.bold(this@MainActivity)
+            setTextColor(Color.WHITE)
+            Xmb.shadow(this)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(8)
+        })
+
+        fun buildLinkCard(iconBitmap: android.graphics.Bitmap?, label: String, url: String): LinearLayout {
+            val itemBg = StateListDrawable().apply {
+                val focused = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(0x33FFFFFF)
+                    setStroke(dp(1).coerceAtLeast(1), 0x80FFFFFF.toInt())
+                }
+                val normal = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(0x14FFFFFF)
+                }
+                addState(intArrayOf(android.R.attr.state_pressed), focused)
+                addState(intArrayOf(android.R.attr.state_focused), focused)
+                addState(intArrayOf(), normal)
+            }
+
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = itemBg
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                setOnClickListener {
+                    XmbSound.play(this@MainActivity, "select")
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (_: Exception) {
+                    }
+                }
+                if (iconBitmap != null) {
+                    addView(ImageView(this@MainActivity).apply {
+                        setImageBitmap(iconBitmap)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                }
+                addView(TextView(this@MainActivity).apply {
+                    text = label
+                    textSize = 12f
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    typeface = Xmb.regular(this@MainActivity)
+                    setTextColor(Color.WHITE)
+                    Xmb.shadow(this)
+                }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    topMargin = dp(6)
+                })
+            }
+        }
+
+        val githubRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        val githubBitmap = XmbGlyphs.bitmap(this, Xmb.ICON_GITHUB)
+        val githubAuthors = listOf(
+            "Stenzek" to "https://github.com/stenzek/duckstation",
+            "jovemlcxx" to "https://github.com/jovemlcxx/es-theme-xmb-fcamod",
+            "WINDROID-EMU" to "https://github.com/WINDROID-EMU/PirateStation"
+        )
+
+        for ((author, url) in githubAuthors) {
+            githubRow.addView(buildLinkCard(githubBitmap, author, url), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(4)
+                rightMargin = dp(4)
+            })
+        }
+
+        container.addView(githubRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        container.addView(TextView(this).apply {
+            text = "Canal no YouTube & Pix:"
+            textSize = 13.5f
+            typeface = Xmb.bold(this@MainActivity)
+            setTextColor(Color.WHITE)
+            Xmb.shadow(this)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(8)
+        })
+
+        val socialRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val youtubeBitmap = XmbGlyphs.bitmap(this, Xmb.ICON_YOUTUBE)
+        val livepixBitmap = XmbGlyphs.bitmap(this, Xmb.ICON_LIVEPIX)
+        val socialLinks = listOf(
+            Triple(youtubeBitmap, "@ACASADOEMULADOR", "https://www.youtube.com/@ACASADOEMULADOR"),
+            Triple(livepixBitmap, "A Casa do Emulador", "https://livepix.gg/genrogamer")
+        )
+        for ((iconBmp, label, url) in socialLinks) {
+            socialRow.addView(
+                buildLinkCard(iconBmp, label, url),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                    leftMargin = dp(4)
+                    rightMargin = dp(4)
+                }
+            )
+        }
+        container.addView(socialRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        XmbDialog.show(
+            activity = this,
+            title = "Sobre o PirateStation",
+            iconAsset = Xmb.ICON_ABOUT,
+            customContent = container,
+            primaryLabel = "OK"
+        )
     }
 
     /** Downloads covers for games which have none yet, then rescans so the rows show them. */

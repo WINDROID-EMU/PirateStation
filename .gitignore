@@ -35,6 +35,7 @@ install_manifest.txt
 
 # unix intermediate files
 config.h
+!dep/recomp-net/include/recomp_net/config.h
 *.o
 *.a
 *.so

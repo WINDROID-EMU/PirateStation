@@ -398,10 +398,12 @@ object TorrentStoreManager {
             }
         }
 
-        // 1. Try direct .torrent URL extracted from Minerva /rom?id=... detail page
+        // 1. Try Minerva /rom?id=...&format=json (or HTML fallback) to obtain .torrent URL or file magnet
         val detailUrl = task.romDetailUrl
+        var resolvedMagnet: String? = null
         if (!detailUrl.isNullOrEmpty()) {
-            val torrentUrl = fetchTorrentUrlFromMinervaRomPage(detailUrl, diagnostics)
+            val (jsonTorrentUrl, jsonMagnet) = fetchMinervaRomMetadata(detailUrl, diagnostics)
+            val torrentUrl = jsonTorrentUrl ?: fetchTorrentUrlFromMinervaRomPage(detailUrl, diagnostics)
             if (!torrentUrl.isNullOrEmpty()) {
                 if (streamUrlToFile(torrentUrl, cachedFile, diagnostics)) {
                     try {
@@ -413,6 +415,9 @@ object TorrentStoreManager {
                         diagnostics.add("torrent inválido: ${t.message ?: t.javaClass.simpleName}")
                     }
                 }
+            }
+            if (!jsonMagnet.isNullOrEmpty() && jsonMagnet.startsWith("magnet:", ignoreCase = true)) {
+                resolvedMagnet = jsonMagnet
             }
         }
 
@@ -427,9 +432,10 @@ object TorrentStoreManager {
             diagnostics.add("arquivo local não encontrado")
         }
 
-        // 3. Direct HTTP(S) .torrent URL
-        if (task.sourceUrl.startsWith("http://", ignoreCase = true) ||
-            task.sourceUrl.startsWith("https://", ignoreCase = true)
+        // 3. Direct HTTP(S) .torrent URL (skip if sourceUrl is the Minerva HTML detail page itself)
+        if (task.sourceUrl != detailUrl &&
+            (task.sourceUrl.startsWith("http://", ignoreCase = true) ||
+                task.sourceUrl.startsWith("https://", ignoreCase = true))
         ) {
             if (streamUrlToFile(task.sourceUrl, cachedFile, diagnostics)) {
                 try {
@@ -444,16 +450,30 @@ object TorrentStoreManager {
         }
 
         // 4. Fallback: magnet DHT/tracker metadata fetch
-        if (task.sourceUrl.startsWith("magnet:", ignoreCase = true)) {
+        val magnetUri = resolvedMagnet ?: task.sourceUrl.takeIf { it.startsWith("magnet:", ignoreCase = true) }
+        if (magnetUri != null) {
+            val magnetCacheFile = File(cacheDir, "${torrentCacheKey(magnetUri)}.torrent")
+            if (magnetCacheFile.isFile && magnetCacheFile.length() > 0L) {
+                try {
+                    val ti = TorrentInfo(magnetCacheFile)
+                    torrentInfoCache[key] = ti
+                    return ti
+                } catch (_: Throwable) {
+                    magnetCacheFile.delete()
+                }
+            }
             val tempDir = File(context.cacheDir, "store_torrent_tmp")
             val bytes = try {
-                fetchMagnetMetadata(task.sourceUrl, tempDir, 90)
+                fetchMagnetMetadata(magnetUri, tempDir, 90)
             } catch (t: Throwable) {
                 diagnostics.add("magnet erro: ${t.message ?: t.javaClass.simpleName}")
                 null
             }
             if (bytes != null && bytes.isNotEmpty()) {
                 cachedFile.writeBytes(bytes)
+                if (magnetCacheFile != cachedFile) {
+                    magnetCacheFile.writeBytes(bytes)
+                }
                 val ti = TorrentInfo(cachedFile)
                 torrentInfoCache[key] = ti
                 return ti
@@ -463,6 +483,31 @@ object TorrentStoreManager {
         }
 
         return null
+    }
+
+    private fun fetchMinervaRomMetadata(
+        romDetailUrl: String,
+        diagnostics: MutableList<String>
+    ): Pair<String?, String?> {
+        return try {
+            val jsonUrl = if ('?' in romDetailUrl) "$romDetailUrl&format=json" else "$romDetailUrl?format=json"
+            val headers = arrayOf("User-Agent: Mozilla/5.0 (Linux; Android 14) PirateStation/1.0")
+            val resp = HttpHelper.request(jsonUrl, null, headers, 20)
+            val code = (resp[0] as? String)?.toIntOrNull() ?: -1
+            if (code !in 200..299) {
+                val err = resp[1] as? String ?: ""
+                diagnostics.add("JSON ROM HTTP $code${if (err.isNotEmpty()) " ($err)" else ""}")
+                return Pair(null, null)
+            }
+            val body = (resp[3] as? ByteArray)?.toString(Charsets.UTF_8) ?: return Pair(null, null)
+            val obj = org.json.JSONObject(body)
+            val torrentUrl = obj.optString("torrentUrl", "").takeIf { it.isNotEmpty() && it != "null" }
+            val magnet = obj.optString("magnet", "").takeIf { it.isNotEmpty() && it != "null" }
+            Pair(torrentUrl, magnet)
+        } catch (t: Throwable) {
+            diagnostics.add("JSON ROM erro: ${t.message ?: t.javaClass.simpleName}")
+            Pair(null, null)
+        }
     }
 
     private fun fetchTorrentUrlFromMinervaRomPage(

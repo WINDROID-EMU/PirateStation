@@ -228,16 +228,20 @@ object StoreCatalog {
             pos = blockEnd
 
             val (romHref, fileName) = extractRomLinkAndName(block) ?: continue
-            val magnetBase = extractDownloadMagnetArg(block) ?: continue
-            val fullMagnet = if (trackers.isNotEmpty() && !magnetBase.contains("&tr=")) {
-                magnetBase + trackers
-            } else {
-                magnetBase
-            }
             val romDetailUrl = try {
                 URI(baseUrl).resolve(romHref).toString()
             } catch (_: Throwable) {
                 null
+            }
+            val magnetBase = extractDownloadMagnetArg(block) ?: extractDataMagnetAttr(block)
+            val sourceUrl = if (!magnetBase.isNullOrEmpty()) {
+                if (trackers.isNotEmpty() && !magnetBase.contains("&tr=")) {
+                    magnetBase + trackers
+                } else {
+                    magnetBase
+                }
+            } else {
+                romDetailUrl ?: continue
             }
             val sizeBytes = extractSpanSizeBytes(block)
             val cleanTitle = cleanTitleFromFileName(fileName)
@@ -253,7 +257,7 @@ object StoreCatalog {
                     region = region,
                     serial = "",
                     coverUrl = buildLibretroBoxartUrl(cleanTitle),
-                    sourceUrl = fullMagnet,
+                    sourceUrl = sourceUrl,
                     isHttpDirect = false,
                     romDetailUrl = romDetailUrl
                 )
@@ -301,6 +305,12 @@ object StoreCatalog {
         val end = block.indexOf("')", valStart)
         if (end < 0) return null
         return decodeHtmlEntities(block.substring(valStart, end))
+    }
+
+    private fun extractDataMagnetAttr(block: String): String? {
+        val regex = Regex("""data-magnet\s*=\s*["'](magnet:\?[^"']+)["']""", RegexOption.IGNORE_CASE)
+        val raw = regex.find(block)?.groupValues?.getOrNull(1) ?: return null
+        return decodeHtmlEntities(raw)
     }
 
     private fun extractSpanSizeBytes(block: String): Long {

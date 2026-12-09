@@ -1149,7 +1149,13 @@ class SettingsActivity : Activity() {
         val state = try {
             NativeLib.nativeGetAchievementsState()
         } catch (e: Throwable) {
-            Toast.makeText(this, "Conquistas indisponíveis.", Toast.LENGTH_SHORT).show()
+            XmbDialog.show(
+                activity = this,
+                title = "RetroAchievements",
+                iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                message = "Conquistas indisponíveis.",
+                primaryLabel = "OK"
+            )
             return
         }
 
@@ -1164,8 +1170,14 @@ class SettingsActivity : Activity() {
                 primaryLabel = "Sair",
                 onPrimary = {
                     NativeLib.nativeAchievementsLogout()
-                    Toast.makeText(this, "Desconectado do RetroAchievements", Toast.LENGTH_SHORT).show()
                     rebuildItems()
+                    XmbDialog.show(
+                        activity = this,
+                        title = "RetroAchievements",
+                        iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                        message = "Desconectado do RetroAchievements.",
+                        primaryLabel = "OK"
+                    )
                 },
                 secondaryLabel = "Fechar"
             )
@@ -1204,7 +1216,13 @@ class SettingsActivity : Activity() {
                 val username = usernameInput.text.toString().trim()
                 val password = passwordInput.text.toString()
                 if (username.isEmpty() || password.isEmpty()) {
-                    Toast.makeText(this, "Informe usuário e senha.", Toast.LENGTH_SHORT).show()
+                    XmbDialog.show(
+                        activity = this,
+                        title = "Entrar no RetroAchievements",
+                        iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                        message = "Informe usuário e senha.",
+                        primaryLabel = "OK"
+                    )
                 } else {
                     dialog.dismiss()
                     startAchievementsLogin(username, password)
@@ -1217,19 +1235,36 @@ class SettingsActivity : Activity() {
     private fun startAchievementsLogin(username: String, password: String) {
         ensureNativeInitialized()
         NativeLib.nativeAchievementsLogin(username, password)
-        Toast.makeText(this, "Entrando...", Toast.LENGTH_SHORT).show()
+        val loadingDialog = XmbDialog.show(
+            activity = this,
+            title = "RetroAchievements",
+            iconAsset = Xmb.ICON_ACHIEVEMENTS,
+            message = "Entrando no RetroAchievements...",
+            cancelable = false
+        )
 
         val handler = Handler(Looper.getMainLooper())
         val startTime = System.currentTimeMillis()
         val poll = object : Runnable {
             override fun run() {
+                if (isFinishing || isDestroyed)
+                    return
+
                 val state = try {
                     NativeLib.nativeGetAchievementsState()
                 } catch (e: Throwable) {
                     null
                 }
                 if (state == null) {
-                    Toast.makeText(this@SettingsActivity, "Conquistas indisponíveis.", Toast.LENGTH_SHORT).show()
+                    if (loadingDialog.isShowing)
+                        loadingDialog.dismiss()
+                    XmbDialog.show(
+                        activity = this@SettingsActivity,
+                        title = "RetroAchievements",
+                        iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                        message = "Conquistas indisponíveis.",
+                        primaryLabel = "OK"
+                    )
                     return
                 }
 
@@ -1240,14 +1275,18 @@ class SettingsActivity : Activity() {
                     return
                 }
 
+                if (loadingDialog.isShowing)
+                    loadingDialog.dismiss()
                 refreshStatusLine()
                 rebuildItems()
                 if (state.size >= 3 && state[2] == "1") {
-                    Toast.makeText(
-                        this@SettingsActivity,
-                        "Conectado como ${state[3]} (${state[4]} pontos)",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    XmbDialog.show(
+                        activity = this@SettingsActivity,
+                        title = "RetroAchievements",
+                        iconAsset = Xmb.ICON_ACHIEVEMENTS,
+                        message = "Conectado como ${state[3]} (${state[4]} pontos).",
+                        primaryLabel = "OK"
+                    )
                 } else {
                     val error = state.getOrNull(13).orEmpty().ifEmpty { "Falha no login ou tempo esgotado." }
                     XmbDialog.show(

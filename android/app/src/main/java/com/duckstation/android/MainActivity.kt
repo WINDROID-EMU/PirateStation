@@ -389,7 +389,7 @@ class MainActivity : Activity() {
                     "↻", Xmb.ACCENT, iconAsset = Xmb.ICON_UPDATES) {
                     refreshStatusLine()
                     rebuildItems()
-                    Toast.makeText(this, achievementsStatusText(), Toast.LENGTH_SHORT).show()
+                    showAchievementsStatusDialog()
                 })
             }
 

@@ -1421,7 +1421,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
-    private fun showLiveGraphicsAndTexturesDialog() {
+    private fun showLiveGraphicsAndTexturesDialog(selectedIndex: Int = 0) {
         val options = arrayOf(
             "Resolution Scale (${resolutionScale}x)",
             "PGXP (${if (pgxpEnabled) "On" else "Off"})",
@@ -1441,8 +1441,9 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
             title = "Gráficos e Texturas (Ao Vivo)",
             iconAsset = Xmb.ICON_GRAPHICS_INGAME,
             items = options,
-            cancelLabel = "Fechar",
-            onCancel = { resumeFromMenu() }
+            selectedIndex = selectedIndex,
+            cancelLabel = "Voltar",
+            onCancel = null
         ) { which ->
             when (which) {
                 0 -> {
@@ -1452,25 +1453,26 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         iconAsset = Xmb.ICON_GRAPHICS_INGAME,
                         items = PrefsHelper.RESOLUTION_LABELS,
                         selectedIndex = PrefsHelper.RESOLUTION_SCALES.indexOf(resolutionScale).coerceAtLeast(0),
-                        onCancel = { resumeFromMenu() }
+                        cancelLabel = "Voltar",
+                        onCancel = { showLiveGraphicsAndTexturesDialog(which) }
                     ) { idx ->
                         resolutionScale = PrefsHelper.RESOLUTION_SCALES[idx]
                         PrefsHelper.prefs(this).edit().putInt(PrefsHelper.KEY_RES_SCALE, resolutionScale).apply()
                         applyCurrentGraphicsSettings()
-                        resumeFromMenu()
+                        showLiveGraphicsAndTexturesDialog(which)
                     }
                 }
                 1 -> {
                     pgxpEnabled = !pgxpEnabled
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_PGXP, pgxpEnabled).apply()
                     applyCurrentGraphicsSettings()
-                    resumeFromMenu()
+                    showLiveGraphicsAndTexturesDialog(which)
                 }
                 2 -> {
                     widescreenHack = !widescreenHack
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_WIDESCREEN, widescreenHack).apply()
                     applyCurrentGraphicsSettings()
-                    resumeFromMenu()
+                    showLiveGraphicsAndTexturesDialog(which)
                 }
                 3 -> {
                     XmbDialog.showItems(
@@ -1479,12 +1481,13 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         iconAsset = Xmb.ICON_GRAPHICS_INGAME,
                         items = PrefsHelper.ASPECT_RATIO_LABELS,
                         selectedIndex = aspectRatioIndex.coerceIn(0, 3),
-                        onCancel = { resumeFromMenu() }
+                        cancelLabel = "Voltar",
+                        onCancel = { showLiveGraphicsAndTexturesDialog(which) }
                     ) { idx ->
                         aspectRatioIndex = idx
                         PrefsHelper.prefs(this).edit().putInt(PrefsHelper.KEY_ASPECT_RATIO, aspectRatioIndex).apply()
                         applyCurrentGraphicsSettings()
-                        resumeFromMenu()
+                        showLiveGraphicsAndTexturesDialog(which)
                     }
                 }
                 4 -> {
@@ -1494,12 +1497,13 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         iconAsset = Xmb.ICON_GRAPHICS_INGAME,
                         items = PrefsHelper.MSAA_MODE_LABELS,
                         selectedIndex = msaaMode.coerceIn(0, 6),
-                        onCancel = { resumeFromMenu() }
+                        cancelLabel = "Voltar",
+                        onCancel = { showLiveGraphicsAndTexturesDialog(which) }
                     ) { idx ->
                         msaaMode = idx
                         PrefsHelper.prefs(this).edit().putInt(PrefsHelper.KEY_MSAA_MODE, idx).apply()
                         applyCurrentGraphicsSettings()
-                        resumeFromMenu()
+                        showLiveGraphicsAndTexturesDialog(which)
                     }
                 }
                 5 -> {
@@ -1509,49 +1513,50 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
                         iconAsset = Xmb.ICON_GRAPHICS_INGAME,
                         items = PrefsHelper.DOWNSAMPLE_MODE_LABELS,
                         selectedIndex = downsampleMode.coerceIn(0, 2),
-                        onCancel = { resumeFromMenu() }
+                        cancelLabel = "Voltar",
+                        onCancel = { showLiveGraphicsAndTexturesDialog(which) }
                     ) { idx ->
                         downsampleMode = idx
                         PrefsHelper.prefs(this).edit().putInt(PrefsHelper.KEY_DOWNSAMPLE_MODE, idx).apply()
                         applyCurrentGraphicsSettings()
-                        resumeFromMenu()
+                        showLiveGraphicsAndTexturesDialog(which)
                     }
                 }
                 6 -> {
                     showFpsSpeed = !showFpsSpeed
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_SHOW_FPS, showFpsSpeed).apply()
                     applyCurrentGraphicsSettings()
-                    resumeFromMenu()
+                    showLiveGraphicsAndTexturesDialog(which)
                 }
                 7 -> {
                     texCache = !texCache
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_CACHE, texCache).apply()
                     applyCurrentTextureSettings()
-                    resumeFromMenu()
+                    showLiveGraphicsAndTexturesDialog(which)
                 }
                 8 -> {
                     texDump = !texDump
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP, texDump).apply()
                     applyCurrentTextureSettings()
-                    resumeFromMenu()
+                    showLiveGraphicsAndTexturesDialog(which)
                 }
                 9 -> {
                     texDumpVram = !texDumpVram
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_DUMP_VRAM, texDumpVram).apply()
                     applyCurrentTextureSettings()
-                    resumeFromMenu()
+                    showLiveGraphicsAndTexturesDialog(which)
                 }
                 10 -> {
                     texReplaceEnable = !texReplaceEnable
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_REPLACE_ENABLE, texReplaceEnable).apply()
                     applyCurrentTextureSettings()
-                    resumeFromMenu()
+                    showLiveGraphicsAndTexturesDialog(which)
                 }
                 11 -> {
                     texPreload = !texPreload
                     PrefsHelper.prefs(this).edit().putBoolean(PrefsHelper.KEY_TEX_PRELOAD, texPreload).apply()
                     applyCurrentTextureSettings()
-                    resumeFromMenu()
+                    showLiveGraphicsAndTexturesDialog(which)
                 }
             }
         }
@@ -1705,8 +1710,15 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         val state = try {
             NativeLib.nativeGetAchievementsState()
         } catch (e: Throwable) {
-            Toast.makeText(this, "Achievements are unavailable.", Toast.LENGTH_SHORT).show()
-            resumeFromMenu()
+            XmbDialog.show(
+                activity = this,
+                title = "RetroAchievements",
+                iconAsset = Xmb.ICON_ACHIEVEMENTS_INGAME,
+                message = "Conquistas indisponíveis.",
+                primaryLabel = "OK",
+                onPrimary = { resumeFromMenu() },
+                onCancel = { resumeFromMenu() }
+            )
             return
         }
 

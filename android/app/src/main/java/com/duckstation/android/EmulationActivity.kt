@@ -149,6 +149,7 @@ class EmulationActivity : Activity(), SurfaceHolder.Callback {
         achievementsEnabled = prefs.getBoolean(PrefsHelper.KEY_ACHIEVEMENTS_ENABLED, false)
 
         PrefsHelper.ensureResourcesExtracted(this)
+        DebugLogger.prepare(this)
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
 

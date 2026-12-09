@@ -528,6 +528,26 @@ class SettingsActivity : Activity() {
             )
         })
 
+        val debugOn = PrefsHelper.isDebugLogEnabled(this)
+        items.add(switchItem(
+            "Debug Total (Log em Arquivo)",
+            if (debugOn) "Gravando em ${PrefsHelper.getDebugLogFile(this).absolutePath}"
+            else "Registra tudo do emulador em DuckStation/duckstation_debug.log (deixa mais lento)",
+            PrefsHelper.KEY_DEBUG_LOG, false
+        ) { enabled ->
+            ensureNativeInitialized()
+            DebugLogger.onToggled(this, enabled)
+            val msg = if (enabled) {
+                if (Environment.isExternalStorageManager())
+                    "Debug ativado: DuckStation/duckstation_debug.log"
+                else
+                    "Debug ativado (sem acesso a todos os arquivos): Android/data/$packageName/files/DuckStation"
+            } else {
+                "Debug desativado"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        })
+
         items.add(actionItem(
             "Atualizar Estado",
             "Reaplicar todas as configurações no núcleo de emulação",
@@ -1089,12 +1109,23 @@ class SettingsActivity : Activity() {
 
     private fun ensureNativeInitialized() {
         PrefsHelper.ensureResourcesExtracted(this)
+        DebugLogger.prepare(this)
         NativeLib.nativeInitialize(filesDir.absolutePath)
     }
 
     private fun applyAchievementPrefs() {
         ensureNativeInitialized()
         PrefsHelper.applyAllSettingsToNative(this)
+
+        // Enabling creates the rc_client on the core thread and starts an async token login, so the account
+        // status is only known a moment later. Refresh the list a few times so it doesn't stay on "Não conectado".
+        val root = window.decorView
+        for (delayMs in longArrayOf(800L, 2000L, 4500L)) {
+            root.postDelayed({
+                if (!isFinishing && !isDestroyed && currentCategory == 6 && !perGameMode)
+                    rebuildItems()
+            }, delayMs)
+        }
     }
 
     private fun achievementsStatusText(): String {

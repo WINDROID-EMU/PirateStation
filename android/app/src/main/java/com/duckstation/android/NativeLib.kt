@@ -114,6 +114,12 @@ object NativeLib {
     )
     external fun nativeGetTexturesDir(): String
 
+    /** Full debug logging to [logPath]. Safe to call before [nativeInitialize] (startup is then logged too). */
+    external fun nativeApplyDebugSettings(enabled: Boolean, logPath: String)
+
+    /** Writes a line into the emulator log (goes to the debug file when debug logging is on). */
+    external fun nativeDebugLog(tag: String, message: String)
+
     external fun nativeApplyAchievementSettings(
         enabled: Boolean,
         hardcoreMode: Boolean,

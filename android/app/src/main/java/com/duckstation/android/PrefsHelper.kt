@@ -40,6 +40,7 @@ object PrefsHelper {
     const val KEY_TEX_PRELOAD = "tex_preload"
     const val KEY_TEX_DUMP = "tex_dump"
     const val KEY_TEX_DUMP_VRAM = "tex_dump_vram"
+    const val KEY_DEBUG_LOG = "debug_log_enabled"
     const val KEY_ACHIEVEMENTS_ENABLED = "achievements_enabled"
     const val KEY_ACHIEVEMENTS_HARDCORE = "achievements_hardcore"
     const val KEY_ACHIEVEMENTS_NOTIFICATIONS = "achievements_notifications"
@@ -119,6 +120,30 @@ object PrefsHelper {
         getStoreDownloadDir(context)
     }
 
+    fun isDebugLogEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_DEBUG_LOG, false)
+
+    /**
+     * Debug log file: /storage/emulated/0/DuckStation/duckstation_debug.log when "all files" access is granted,
+     * otherwise the app-specific external folder (Android/data/<pacote>/files/DuckStation), which needs no permission.
+     */
+    fun getDebugLogFile(context: Context): File {
+        val dir = if (Environment.isExternalStorageManager()) {
+            File("/storage/emulated/0/DuckStation")
+        } else {
+            File(context.getExternalFilesDir(null) ?: context.filesDir, "DuckStation")
+        }
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return File(dir, "duckstation_debug.log")
+    }
+
+    fun applyDebugSettingsToNative(context: Context, writeHeader: Boolean = true) {
+        val enabled = isDebugLogEnabled(context)
+        NativeLib.nativeApplyDebugSettings(enabled, if (enabled) getDebugLogFile(context).absolutePath else "")
+        if (writeHeader) DebugLogger.onApplied(context, enabled)
+    }
+
     fun getTexturesDir(context: Context): String {
         val dir = if (Environment.isExternalStorageManager()) {
             File("/storage/emulated/0/DuckStation/textures")
@@ -196,6 +221,7 @@ object PrefsHelper {
             enableTextureCache,
             texturesDir
         )
+        applyDebugSettingsToNative(context)
         NativeLib.nativeApplyAchievementSettings(
             achievementsEnabled,
             achievementsHardcore,

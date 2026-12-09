@@ -613,6 +613,20 @@ JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyAchieve
                                         leaderboard_notifications == JNI_TRUE, sound_effects == JNI_TRUE);
 }
 
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeApplyDebugSettings(JNIEnv* env,
+                                                                                      jobject /*thiz*/,
+                                                                                      jboolean enabled,
+                                                                                      jstring log_path)
+{
+  AndroidHost::ApplyDebugSettings(enabled == JNI_TRUE, JStringToStdString(env, log_path));
+}
+
+JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeDebugLog(JNIEnv* env, jobject /*thiz*/,
+                                                                           jstring tag, jstring message)
+{
+  AndroidHost::DebugLog(JStringToStdString(env, tag), JStringToStdString(env, message));
+}
+
 JNIEXPORT void JNICALL Java_com_duckstation_android_NativeLib_nativeAchievementsLogin(JNIEnv* env, jobject /*thiz*/,
                                                                                       jstring username,
                                                                                       jstring password)

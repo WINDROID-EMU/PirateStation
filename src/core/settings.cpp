@@ -1234,6 +1234,7 @@ void Settings::SerializeLogConfig(SettingsAccessor& intf)
   intf.Key(LOGGING_SECTION_NAME, "LogToWindow", SettingFlags::NoCopy);
   intf.Key(LOGGING_SECTION_NAME, "LogToFile", SettingFlags::NoCopy);
   intf.Key(LOGGING_SECTION_NAME, "LogFileTimestamps", SettingFlags::NoCopy);
+  intf.Key(LOGGING_SECTION_NAME, "LogFilePath", SettingFlags::NoCopy);
 
   for (const char* channel_name : Log::GetChannelNames())
     intf.Key(LOGGING_SECTION_NAME, channel_name, SettingFlags::NoCopy);
@@ -1256,8 +1257,11 @@ void Settings::UpdateLogConfig(const SettingsInterface& si)
 
   if (log_to_file)
   {
-    Log::SetFileOutputParams(log_to_file, Path::Combine(EmuFolders::DataRoot, "duckstation.log").c_str(),
-                             log_file_timestamps);
+    // Frontends (e.g. Android debug mode) can redirect the log file to a user-visible location.
+    const std::string custom_log_path = si.GetStringValue(LOGGING_SECTION_NAME, "LogFilePath", "");
+    const std::string log_path =
+      custom_log_path.empty() ? Path::Combine(EmuFolders::DataRoot, "duckstation.log") : custom_log_path;
+    Log::SetFileOutputParams(log_to_file, log_path.c_str(), log_file_timestamps);
   }
   else
   {

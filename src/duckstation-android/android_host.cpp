@@ -154,6 +154,11 @@ struct State
   std::atomic_bool initialized{false};
   std::atomic_bool shutdown_requested{false};
 
+  // Full debug logging ("Debug total" in the settings UI).
+  std::mutex debug_mutex;
+  bool debug_log_enabled = false;
+  std::string debug_log_path;
+
   std::mutex surface_mutex;
   ANativeWindow* window = nullptr;
   int surface_width = 0;
@@ -263,6 +268,8 @@ void CoreThreadMain()
   s_state.core_thread_handle = {};
 }
 
+void WriteDebugLogSettings(SettingsInterface* si);
+
 void ApplyDefaultSettings()
 {
   const auto lock = Core::GetSettingsLock();
@@ -333,7 +340,21 @@ void ApplyDefaultSettings()
     EmuFolders::EnsureFoldersExist();
   }
   si->SetBoolValue(Settings::LOGGING_SECTION_NAME, "LogToConsole", true);
-  si->SetStringValue(Settings::LOGGING_SECTION_NAME, "LogLevel", Settings::GetLogLevelName(Log::Level::Info));
+  WriteDebugLogSettings(si);
+}
+
+void WriteDebugLogSettings(SettingsInterface* si)
+{
+  const std::lock_guard lock(s_state.debug_mutex);
+  const bool enabled = s_state.debug_log_enabled && !s_state.debug_log_path.empty();
+
+  // Trace includes every level. In release builds DEBUG_LOG/TRACE_LOG are compiled out, so this effectively
+  // captures everything up to Dev, which is the most the binary can emit.
+  si->SetStringValue(Settings::LOGGING_SECTION_NAME, "LogLevel",
+                     Settings::GetLogLevelName(enabled ? Log::Level::Trace : Log::Level::Info));
+  si->SetBoolValue(Settings::LOGGING_SECTION_NAME, "LogToFile", enabled);
+  si->SetBoolValue(Settings::LOGGING_SECTION_NAME, "LogFileTimestamps", true);
+  si->SetStringValue(Settings::LOGGING_SECTION_NAME, "LogFilePath", enabled ? s_state.debug_log_path.c_str() : "");
 }
 
 } // namespace
@@ -1211,6 +1232,60 @@ std::string DownloadGameCovers(const std::vector<std::string>& url_templates, bo
     return std::string("err\t") + error.GetDescription();
 
   return std::string("ok\t") + std::to_string(saved);
+}
+
+void ApplyDebugSettings(bool enabled, const std::string& log_path)
+{
+  {
+    const std::lock_guard lock(s_state.debug_mutex);
+    const bool was_enabled = s_state.debug_log_enabled && !s_state.debug_log_path.empty();
+    const bool starting = enabled && !log_path.empty() && (!was_enabled || s_state.debug_log_path != log_path);
+    if (starting)
+    {
+      // The log is opened with "wb", so keep the previous session (usually the one that crashed) as *.old.log.
+      Error error;
+      const std::string dir(Path::GetDirectory(log_path));
+      if (!dir.empty() && !FileSystem::EnsureDirectoryExists(dir.c_str(), true, &error))
+      {
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Failed to create debug log dir '%s': %s", dir.c_str(),
+                            error.GetDescription().c_str());
+      }
+      if (FileSystem::FileExists(log_path.c_str()))
+      {
+        std::string old_path = log_path;
+        if (old_path.size() > 4 && old_path.compare(old_path.size() - 4, 4, ".log") == 0)
+          old_path.insert(old_path.size() - 4, ".old");
+        else
+          old_path += ".old";
+        FileSystem::DeleteFile(old_path.c_str());
+        FileSystem::RenamePath(log_path.c_str(), old_path.c_str());
+      }
+    }
+
+    s_state.debug_log_enabled = enabled;
+    s_state.debug_log_path = log_path;
+  }
+
+  // Before Initialize() the values are picked up by ApplyDefaultSettings(), so startup is logged too.
+  if (!s_state.initialized.load(std::memory_order_acquire))
+    return;
+
+  {
+    const auto lock = Core::GetSettingsLock();
+    SettingsInterface* si = Core::GetBaseSettingsLayer();
+    WriteDebugLogSettings(si);
+    // Apply immediately; System::LoadSettings() would only do this on the next settings reload.
+    Settings::UpdateLogConfig(*si);
+  }
+  Host::CommitBaseSettingChanges();
+
+  if (enabled)
+    INFO_LOG("Debug log enabled: {}", log_path);
+}
+
+void DebugLog(const std::string& tag, const std::string& message)
+{
+  INFO_LOG("[{}] {}", tag, message);
 }
 
 void ApplyAchievementSettings(bool enabled, bool hardcore_mode, bool notifications, bool leaderboard_notifications,

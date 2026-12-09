@@ -128,6 +128,13 @@ std::string GetTexturesDir();
 void ApplyAchievementSettings(bool enabled, bool hardcore_mode, bool notifications, bool leaderboard_notifications,
                               bool sound_effects);
 
+/// Enables/disables full debug logging to the given file (Trace level, flushed per line). Can be called before
+/// Initialize() so the startup is captured as well. The previous log is kept as *.old.log.
+void ApplyDebugSettings(bool enabled, const std::string& log_path);
+
+/// Writes a line from the Java side (device info, uncaught exceptions, exit reasons) into the emulator log.
+void DebugLog(const std::string& tag, const std::string& message);
+
 /// Starts a RetroAchievements login. The result can be polled through GetAchievementState().
 void AchievementsLogin(const std::string& username, const std::string& password);
 

@@ -121,6 +121,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         PrefsHelper.ensureResourcesExtracted(this)
+        DebugLogger.prepare(this)
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
 
@@ -201,6 +202,7 @@ class MainActivity : Activity() {
         hideXmbSystemUi()
         // The native host is shut down when a game is closed, and the game list scan needs it.
         PrefsHelper.ensureResourcesExtracted(this)
+        DebugLogger.prepare(this)
         NativeLib.nativeInitialize(filesDir.absolutePath)
         PrefsHelper.applyAllSettingsToNative(this)
         refreshStatusLine()

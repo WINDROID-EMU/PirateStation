@@ -873,6 +873,18 @@ class XmbItemList(context: Context) : ScrollView(context) {
         if (sameStructure) {
             newItems.forEachIndexed { index, item ->
                 rowSubtitles.getOrNull(index)?.text = item.subtitle
+                // Value badges (ON/OFF, 1/4, RA...) are plain TextViews built by Xmb.squareIcon(). They must be
+                // refreshed here too, otherwise toggling a switch keeps showing the old value even though the
+                // preference changed (and tapping again silently flips it back).
+                if (item.cover == null && item.iconAsset == null) {
+                    (rowIcons.getOrNull(index) as? TextView)?.apply {
+                        if (text != item.badge) {
+                            text = item.badge
+                            textSize = badgeTextSize(item.badge)
+                        }
+                        setTextColor(item.badgeColor)
+                    }
+                }
                 rowProgressBars.getOrNull(index)?.apply {
                     if (item.progress != null) {
                         visibility = View.VISIBLE
